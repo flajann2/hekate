@@ -6,6 +6,7 @@ project(hekate VERSION 0.1.0 LANGUAGES CXX
 option(HEKATE_ENABLE_TESTS    "Build the tests"    ${PROJECT_IS_TOP_LEVEL})
 option(HEKATE_ENABLE_EXAMPLES "Build the examples" ${PROJECT_IS_TOP_LEVEL})
 option(HEKATE_ENABLE_DOCS     "Build the docs"     OFF)
+option(HEKATE_WARNINGS_AS_ERRORS "Treat warnings in examples/tests as errors" OFF)
 
 include(GNUInstallDirs)
 

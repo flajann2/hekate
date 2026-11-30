@@ -1,195 +1,115 @@
 * Hekate: Powerful command-line parser for C++23 with sub-command support. :TOC_5_gh:
   - [[#synopsis][Synopsis]]
     - [[#why-write-another-cli-parser][Why write another CLI parser?]]
-  - [[#documentation][Documentation]]
-    - [[#option-types][Option Types]]
-      - [[#typebase][type::base]]
-      - [[#typenumeric][type::numeric]]
-      - [[#typestring][type::string]]
-      - [[#typeflag][type::flag]]
-        - [[#note-well][NOTE WELL]]
-      - [[#typeunitary][type::unitary]]
-  - [[#the-gory-details][The Gory Details]]
-    - [[#cmd-and-the-naked-expression][cmd and the naked-expression]]
-    - [[#bnf-representation-for-the-command-line-parser][BNF Representation for the Command-Line Parser]]
-      - [[#hand-parser-logic][Hand parser logic]]
-        - [[#new-direction][New Direction]]
-        - [[#the-visitor-pattern-with-the-token-objects][The visitor pattern with the token objects]]
-        - [[#where-i-left-off][Where I left off]]
+  - [[#requirements][Requirements]]
+  - [[#getting-started][Getting Started]]
+    - [[#with-cmake][With CMake]]
+    - [[#building-the-examples-and-tests][Building the examples and tests]]
   - [[#example][Example]]
-  - [[#personal-notes][Personal Notes]]
-    - [[#a-away-to-resolve-some-issues-with-operations-on-the-various-objects][A away to resolve some issues with operations on the various objects]]
-    - [[#unicode-utf-8-and-ascii][Unicode, UTF-8, and ASCII]]
-    - [[#journal][Journal]]
-      - [[#2019-06-15----re-reading-my-code][2019-06-15 -- Re-reading my code]]
-      - [[#2019-06-16----and-so-we-continue][2019-06-16 -- And so we continue]]
+  - [[#documentation][Documentation]]
+    - [[#commands][Commands]]
+    - [[#options][Options]]
+      - [[#option-types][Option Types]]
+      - [[#qualifiers][Qualifiers]]
+    - [[#parameters][Parameters]]
+    - [[#command-line-syntax][Command-Line Syntax]]
+    - [[#reading-the-results][Reading the Results]]
+    - [[#callbacks-and-exit-codes][Callbacks and Exit Codes]]
+    - [[#help-and-errors][Help and Errors]]
+    - [[#definition-errors][Definition Errors]]
+  - [[#grammar][Grammar]]
+  - [[#roadmap][Roadmap]]
+  - [[#license][License]]
+
+[[https://github.com/flajann2/hekate/actions/workflows/ci.yml][https://github.com/flajann2/hekate/actions/workflows/ci.yml/badge.svg]]
 
 ** Synopsis
-   *Hekate* provides all the features you expect in a
-   powerful command line parser, with a beautiful,
-   minimal syntax and no dependencies beyond C++23. It
-   is header only, and relies on the CMake option to
-   mark a module as header-only, so you can make this
-   a submodule to your project.
+   *Hekate* provides all the features you expect in a powerful
+   command-line parser, with a beautiful, minimal syntax and no
+   dependencies beyond C++23. It is header-only: add the =include=
+   directory to your project, or use it as a CMake subproject or
+   installed package.
+
+   Sub-commands nest to any depth, each with its own options,
+   parameters and callback.
 
 *** Why write another CLI parser?
-
     An acceptable CLI parser library should be all of the following:
 
--  Easy to include (i.e., header only *no external requirements*)
--  Short Syntax: This is one of the main points of a CLI parser, it
-   should make variables from the command line nearly as easy to define
-   as any other variables. If most of your program is hidden in CLI
-   parsing, this is a problem for readability.
--  C++23: GCC 13+, Clang 19+ (Clang 18 works with libc++) (MSVC untested).
--  Work on Linux, macOS, and Windows.
--  Clear help printing.
--  Nice error messages.
--  Standard shell idioms supported naturally, like grouping flags, a
-   positional separator, etc.
--  Easy to execute, with help, parse errors, etc. providing correct exit
-   and details.
--  Easy to extend as part of a framework that provides "applications" to
-   users.
--  Usable subcommand syntax, with support for multiple subcommands,
-   nested subcommands, and optional fallthrough (explained later).
--  Ability to add a configuration file (=ini= format), and produce it as
-   well.
--  Produce real values that can be used directly in code, not something
-   you have pay compute time to look up, for HPC applications.
--  Work with standard types, simple custom types, and extendible to
-   exotic types.
--  Permissively licensed.
+    - Easy to include: header-only, *no external requirements*.
+    - Short syntax: defining a command-line option should be nearly as
+      easy as defining a variable. If most of your program is hidden
+      in CLI parsing, that is a readability problem.
+    - Works on Linux, macOS and Windows.
+    - Clear help printing.
+    - Nice error messages.
+    - Standard shell idioms supported naturally, like grouped flags
+      and a positional separator.
+    - Easy to execute, with help, parse errors and so on producing
+      correct exit codes.
+    - Usable sub-command syntax, with any number of sub-commands,
+      nested to any depth.
+    - Works with standard types and is extendible to exotic ones.
+    - Permissively licensed.
 
-The major CLI parsers for C++ include, with my biased opinions: (click
-to expand)
+** Requirements
+   A C++23 compiler and standard library:
 
-** Documentation
-*** Option Types
-**** type::base
-**** type::numeric
-     Floating point number.
+   | Compiler   | Version                                               |
+   |------------+-------------------------------------------------------|
+   | GCC        | 13 or later                                           |
+   | Clang      | 19 or later; Clang 18 works with libc++ (=-stdlib=libc++=) |
+   | Apple Clang | Xcode 16 or later                                    |
+   | MSVC       | Visual Studio 2022                                    |
 
-**** type::string
-**** type::flag
-     Boolean, false if not given, true if it is.
-***** NOTE WELL
-      We want to emulate Thor semantics here, so later
-      we will allow for a --no-xxxx construction
+   CI builds and tests each of these on every push.
 
-**** type::unitary
-     A numeric that describes a unit of measure.
+** Getting Started
+*** With CMake
+    As a subproject (for example a git submodule, or =FetchContent=):
 
-** The Gory Details
-*** cmd and the naked-expression
-    We shall wrap the naked expression with a cmd object, even though
-    there is no "command" as such. This will be a null command
-
-*** BNF Representation for the Command-Line Parser
-    This basically represents how the CLI parser will work.
-    it is implemented by hand to keep it clean and simple. This shall 
-    represent the "authority" documentation on how this works.
-
-    #+begin_src bnf
-    command-line : command-expression | naked-expression
-    command-expression : command [options] [parameters] [command-expression]
-    naked-expression : options [command-expression] | [options] parameters
-    options : option [options]
-    parameters : parameter [parameters]
-    option : flag-seq(optname) [= optstring]
-    optname : alphanum-string
-    optstring : string-no-spaces
-    flag-seq : minus-seq | plus-seq
-    minus-seq : -[-]
-    plus-seq : +[+]
-    parameters : parameter [parameters]
-    parameter : string
-    command : alphanum-string
+    #+begin_src cmake
+    add_subdirectory(hekate)
+    target_link_libraries(myapp PRIVATE hekate::hekate)
     #+end_src
 
-    Well, I've decided to tool this by hand. Not really hard to do.
-**** Hand parser logic
-     And so, this is what we'll do.
+    Or install it and use =find_package=:
 
-     Take the first token. It will either be a switch
-     or a parameter or a command.
+    #+begin_src bash
+    cmake -B build -DHEKATE_ENABLE_TESTS=OFF -DHEKATE_ENABLE_EXAMPLES=OFF
+    cmake --install build --prefix ~/.local
+    #+end_src
 
-     If it is a switch, the token will be preceeded by
-     one or two dashes - (-) or (--).  the double dash
-     will always be the "expanded" switch version, the
-     single dash will always be a single-letter
-     switch. I know some CLI parsers will allow for a
-     single dash expanded switch, but we will not
-     support that here.
+    #+begin_src cmake
+    find_package(hekate 0.1 REQUIRED)
+    target_link_libraries(myapp PRIVATE hekate::hekate)
+    #+end_src
 
-     Optionally, in the case of a boolean expanded
-     switch, it may have a (no-) preceeding it allowing
-     for negation. Do we want to have negation on
-     non-boolean expanded switches?  Not in this
-     version, but we may allow for it in the future.
+    Without CMake, add =include/= to your include path and compile with
+    =-std=c++23=.
 
-     Single-dash switches may be combined, for example
-     (-abf), which otherwise would be written as (-a -b
-     -f). They must all be boolean. If a switch
-     requires a parameter, it must be presented
-     seperately (for now).
+*** Building the examples and tests
+    Tests use GoogleTest, which is downloaded automatically if it is
+    not installed.
 
-     Switches with parameter -- optionally can take an
-     equals sign(=), followed by the parameter.  The
-     switch allowing for an array of parameters must
-     delineate the parameters with commas, example
-     (--reindeer=dasher,prancer,vixen) or
-     (--values=10,20,30).
+    #+begin_src bash
+    cmake -B build -G Ninja
+    cmake --build build
+    ctest --test-dir build --output-on-failure
+    #+end_src
 
-     Mashed switch parameters, say (-sSwanLake) is
-     allowed on the single dash. For the double dash,
-     you must use either a space or an equals sign for
-     delineation.
+    | CMake option                | Default         | Meaning                              |
+    |-----------------------------+-----------------+--------------------------------------|
+    | =HEKATE_ENABLE_TESTS=       | ON (top level)  | Build the tests                      |
+    | =HEKATE_ENABLE_EXAMPLES=    | ON (top level)  | Build the examples                   |
+    | =HEKATE_ENABLE_DOCS=        | OFF             | Build Doxygen docs                   |
+    | =HEKATE_WARNINGS_AS_ERRORS= | OFF             | Warnings in examples/tests are errors |
 
-     A free parameter will be a parameter not attached
-     to a switch and does not match a command.  Care
-     must be taken to avoid collisions.
-
-     A command is a string, no spaces, and can be upper
-     or lower case. It could even be mixed case, but
-     this is discouraged, but who knows what the users
-     will do. They internally will all be converted to
-     lower case, and can be given partially by at least
-     the first 3 characters or more provided there are
-     no collisions with other commands. If there is a
-     collision, it will be treated as an error.
-
-     Since this is all recursive, each command may have
-     its own subcommands, and the parsing of parameters
-     and switches will proceed as described above and
-     be associated to that command.
-***** New Direction
-      Basically, we want to have the commandable hold a
-      list of all the options, all the (suub)commands,
-      and a place for the parameters.
-
-***** The visitor pattern with the token objects
-      A tricky problem with typed languages is how 
-      to handle different objects in a container.
-      Things get messy with std::variant or std::any approaches,
-      unless you make those objects functors. In that case,
-      you simple call the functor for each object (since
-      it will know what itself is anyway) and proceed
-      that way.
-
-***** DONE Where I left off
-      Basically, I am deciding whether to stick with std::any 
-      or to split it into the 3 categories of flags, parameter, and commands.
-      I see no reason to stay with std::any at this stage.
-
-      I am using the visitor pattern with functors to 
-      edge around this case. The functors will be called
-      in succession... 
+    Tests and examples are only on by default when Hekate is the
+    top-level project, so they don't build inside yours.
 
 ** Example
-   Sub-commands nest to any depth. Everything after a sub-command's
-   name belongs to it, but options of its ancestors are still accepted
-   there and are readable from its callback.
+   For the command line:
 
    #+begin_src bash
    application -a -f -n2 fly --fast through --speed=10.4ms "they are birds you know"
@@ -197,8 +117,11 @@ to expand)
 
    #+begin_src cpp
    #include <hekate/hekate>
+   #include <iostream>
+
    using namespace hekate;
 
+   // A build function can be reused anywhere in the tree.
    void through(cmd &c) {
      c << about("Move through something")
        << opt<type::unitary>("--speed", "Speed of movement")
@@ -206,66 +129,218 @@ to expand)
        << [](cmd &c) {
             auto speed = c.unitary("--speed");  // {10.4, "ms"}
             bool all = c.flag("--all");         // defined on the root
+            for (const auto &s : c.params(0)) std::cout << s << '\n';
           };
    }
 
    int main(int argc, char **argv) {
      cli app("application", [](cmd &c) {
-       c << opt<type::flag>("-a", "--all", "Newton's Inspiration")
+       c << about("Demonstrates nested sub-commands.")
+         << opt<type::flag>("-a", "--all", "Newton's Inspiration")
          << opt<type::flag>("-f", "Force the situation")
          << opt<type::numeric>("-n", "--count", "How many times to repeat")
          << param<type::string, 0, 1>("label", "Label to use")
          << cmd("fly", [](cmd &c) {
-              c << opt<type::flag>("--fast", "Rapid movement")
+              c << about("Fly somewhere")
+                << opt<type::flag>("--fast", "Rapid movement")
+                << cmd("through", through);
+            })
+         << cmd("walk", [](cmd &c) {
+              c << opt<type::numeric>("--stride", "Stride length")
                 << cmd("through", through);
             });
      });
-     return app(argc, argv);   // parse errors -> exit 2, -h/--help -> 0
+     return app(argc, argv);
    }
    #+end_src
 
-   Supported syntax: =--long=value=, =--long value=, =-n2=, =-n 2=,
-   grouped flags =-abf=, counted flags =-vvv=, =--no-flag=,
-   repeatable options, =--= to end options, and =-= as a plain
-   argument. Callbacks run root to leaf along the chosen path and may
-   return an exit code.
+   See =examples/= for complete programs.
 
-   Build and test:
+** Documentation
+*** Commands
+    A =cli= is the root command; =cmd= is a sub-command. Each takes a
+    name, an optional build function that declares its contents, and
+    an optional run callback:
 
-   #+begin_src bash
-   cmake -B build -G Ninja && cmake --build build && ctest --test-dir build
+    #+begin_src cpp
+    cmd("name", [](cmd &c) { /* c << ... */ }, [](cmd &c) { /* run */ })
+    #+end_src
+
+    Inside a build function, add things with =<<=:
+
+    | Declaration           | Adds                                   |
+    |-----------------------+----------------------------------------|
+    | =opt<T, Q>(...)=      | an option                              |
+    | =param<T, Min, Max>(...)= | a positional parameter             |
+    | =cmd(...)=            | a sub-command                          |
+    | =about("text")=       | a description, shown in help           |
+    | a callable            | the run callback                       |
+
+    Sub-commands nest to any depth. When a sub-command's name appears
+    on the command line, everything after it belongs to that
+    sub-command. Options of its ancestors are still accepted there, so
+    =app fly through x --all= sets the root's =--all=.
+
+    If a command has sub-commands but no run callback and no
+    parameters, one of its sub-commands must be given.
+
+    For a =cli=, the name is optional; when it is empty, the basename of
+    =argv[0]= is used.
+
+*** Options
+    #+begin_src cpp
+    opt<type::numeric>("-n", "--count", "How many times to repeat")
+    #+end_src
+
+    Every argument that starts with =-= is a name (=-x= for short,
+    =--long-name= for long); the one argument that doesn't is the
+    description. An option may have any number of names.
+
+**** Option Types
+     | Type            | Value                                                | Example        |
+     |-----------------+------------------------------------------------------+----------------|
+     | =type::flag=    | none; true if given. Long flags also accept =--no-x= | =-a=, =--all=  |
+     | =type::numeric= | a floating-point number                              | =-n 3=         |
+     | =type::unitary= | a number with an optional unit suffix                | =--speed 10.4ms= |
+     | =type::string=  | any string                                           | =-o out.txt=   |
+     | =type::base=    | any string, no validation                            |                |
+
+     Numeric and unitary values are checked while parsing, so bad input
+     is reported as an error rather than surfacing later.
+
+**** Qualifiers
+     Options are optional by default. =qual::required= makes it an
+     error to leave one out:
+
+     #+begin_src cpp
+     opt<type::string, qual::required>("-o", "--output", "Output file")
+     #+end_src
+
+*** Parameters
+    Positional parameters are declared in order:
+
+    #+begin_src cpp
+    param<type::string, 1>("src", "Files to copy")       // 1 or more
+    param<type::string, 1, 1>("dst", "Destination")      // exactly 1
+    #+end_src
+
+    =Min= defaults to 0 and =Max= to =unbounded=. The first argument is
+    the name shown in usage; with a single argument it is the
+    description and the name is =arg=. Flags can't be parameters.
+
+    Positional arguments are distributed left to right: each parameter
+    takes as many as it may while leaving enough for the minimums of
+    the parameters after it. So with the declarations above,
+    =cp a b c d= gives =src= = =a b c= and =dst= = =d=.
+
+*** Command-Line Syntax
+    | Syntax                     | Meaning                                       |
+    |----------------------------+-----------------------------------------------|
+    | =--name value=, =--name=value= | long option with a value                  |
+    | =-n value=, =-nvalue=, =-n=value= | short option with a value              |
+    | =-abf=                     | grouped short flags; the last may take a value (=-abn2=) |
+    | =-vvv=                     | a flag given three times (see =count=)        |
+    | =--no-name=                | sets a long flag to false                     |
+    | =--=                       | everything after is a positional argument     |
+    | =-=                        | a positional argument (e.g. stdin)            |
+    | =-5=, =-1.5=               | positional numbers, unless =-5= is an option  |
+
+    An option that takes a value always consumes the next argument,
+    so =--count -7= works. Options may be repeated; all values are
+    kept.
+
+*** Reading the Results
+    After parsing — normally inside a run callback — query the =cmd=.
+    Option names can be written as =-a=, =--all= or =all=. Lookups
+    search the command first and then its ancestors.
+
+    | Call                   | Returns                                        |
+    |------------------------+------------------------------------------------|
+    | =flag("all")=          | =bool=: given and not negated                  |
+    | =has("all")=           | =bool=: given at all, including =--no-all=     |
+    | =count("-v")=          | how many times given                           |
+    | =value("-o")=          | =std::optional<std::string>=, last value       |
+    | =values("-I")=         | all values, in order                           |
+    | =number("count")=      | =std::optional<double>=                        |
+    | =unitary("speed")=     | =std::optional<unitary_value>= ={value, unit}= |
+    | =params(i)=            | arguments assigned to the i-th =param=         |
+    | =args()=               | all positional arguments of this command       |
+    | =path()=               | e.g. ="app fly through"=                       |
+    | =selected()=           | the sub-command chosen below this one, or null |
+    | =parent()=             | the parent command, or null                    |
+
+    Asking for an option that isn't defined on the command or any
+    ancestor throws =std::invalid_argument=, so typos show up at once.
+
+*** Callbacks and Exit Codes
+    Callbacks run from the root down the chosen path: for
+    =app fly through=, the root's, then =fly='s, then =through='s. A
+    callback can return =void= or an =int= exit code; the first
+    non-zero code stops the chain and becomes the return value of
+    =app(argc, argv)=.
+
+    To parse without running callbacks, call =app.parse(args)=. It
+    throws =hekate::parse_error= on bad input, and returns the command
+    whose help was requested (or =nullptr=).
+
+*** Help and Errors
+    Every command gets =-h= and =--help= automatically, unless you
+    define those names yourself. Help is printed for the command where
+    it appears, so =app fly through --help= describes =through=:
+
+    #+begin_example
+    Usage: application fly through [options] <comments>...
+
+    Move through something
+
+    Arguments:
+      <comments>  Comments (1+)
+
+    Options:
+      --speed <number[unit]>  Speed of movement
+      -h, --help              Show this help
+    #+end_example
+
+    Help exits with 0 and runs no callbacks. Parse errors are printed
+    to stderr with the command they belong to, and exit with 2:
+
+    #+begin_example
+    application fly through: error: option '--speed': 'fast' is not a number with an optional unit
+    Try 'application fly through --help' for more information.
+    #+end_example
+
+*** Definition Errors
+    Mistakes in the declarations themselves throw when the parser is
+    built, not when a user runs the program: a name without a dash, a
+    malformed name like =-ab=, two descriptions, a command name starting
+    with =-=, or an option or sub-command defined twice in the same
+    command. =param= bounds are checked at compile time.
+
+** Grammar
+   #+begin_src bnf
+   command-line : command-body
+   command-body : { option | parameter } [ sub-command command-body ]
+                | { option | parameter } "--" { parameter }
+   option       : long-option | short-group
+   long-option  : "--" name [ "=" value ] | "--no-" name
+   short-group  : "-" letter { letter } [ [ "=" ] value ]
+   sub-command  : name            (* a name declared on this command *)
+   parameter    : any other argument
    #+end_src
 
-** Personal Notes
-   These notes are for me personally, and are not garenteed to be "up to date"
-   or have any specifc value for the users of Hekate. They will most likely
-   be removed on the final release.
-*** A away to resolve some issues with operations on the various objects
-    We may employ the Visitor Pattern.
-    https://en.wikipedia.org/wiki/Visitor_pattern
-*** Unicode, UTF-8, and ASCII
-    Eventually, I want to support UTF-8 with something like
-    https://github.com/unicode-org/icu
-    But this is currently overkill, as I want to keep this
-    header-only library lightweight.
+   Options of ancestor commands are accepted anywhere in a
+   sub-command's body.
 
-    So I will hunt down a simpler, header-only solution later.
+** Roadmap
+   Ideas from the original design that are not implemented yet:
 
-    For now, we only support ASCII. :(
-*** Journal
-    This is for "my eyes only", and shall serve no useful purposee to anyone else, and
-    shall be deleted from the master branch once released.
-**** 2019-06-15 -- Re-reading my code
-     The long gaps in dealing with this code is killing me here.
-     It is now hot, no AC in the house, and I'd rather be out somewher cool
-     rather than stuck indoors. Alas...
+   - Comma-separated list values, e.g. =--values=10,20,30=.
+   - Case-insensitive sub-commands, and abbreviations (at least three
+     characters, if unambiguous).
+   - =+flag= syntax.
+   - Reading and writing a configuration file (=ini= format).
+   - Typed values stored at parse time, for HPC use.
+   - User-defined value types.
 
-     Also, I now have a 4K monitor to work from. THAT aspect is exciting, as
-     I can get much more on a single screen than ever before. I may buy another
-     after I upgrade my video card to something more suited to 4K!!!!!!
-**** 2019-06-16 -- And so we continue
-     Made some progress on things -- so now all that remains is the
-     parsing of the opts and params -- and then the documentation...
-     but I'll be more than happy just to get the parsing completed.
-
-
+** License
+   MIT; see =LICENSE=.
