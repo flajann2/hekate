@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(hekate VERSION 0.1.0 LANGUAGES CXX
+project(hekate VERSION 0.1.1 LANGUAGES CXX
   DESCRIPTION "Header-only C++23 command-line parser with nested sub-commands")
 
 option(HEKATE_ENABLE_TESTS    "Build the tests"    ${PROJECT_IS_TOP_LEVEL})
