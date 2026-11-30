@@ -18,10 +18,9 @@
     - [[#help-and-errors][Help and Errors]]
     - [[#definition-errors][Definition Errors]]
   - [[#grammar][Grammar]]
+  - [[#comparison-with-other-parsers][Comparison with Other Parsers]]
   - [[#roadmap][Roadmap]]
   - [[#license][License]]
-
-[[https://github.com/flajann2/hekate/actions/workflows/ci.yml][https://github.com/flajann2/hekate/actions/workflows/ci.yml/badge.svg]]
 
 ** Synopsis
    *Hekate* provides all the features you expect in a powerful
@@ -55,12 +54,12 @@
 ** Requirements
    A C++23 compiler and standard library:
 
-   | Compiler   | Version                                               |
-   |------------+-------------------------------------------------------|
-   | GCC        | 13 or later                                           |
-   | Clang      | 19 or later; Clang 18 works with libc++ (=-stdlib=libc++=) |
-   | Apple Clang | Xcode 16 or later                                    |
-   | MSVC       | Visual Studio 2022                                    |
+   | Compiler    | Version                                                  |
+   |-------------+----------------------------------------------------------|
+   | GCC         | 13 or later                                              |
+   | Clang       | 19 or later; Clang 18 works with libc++ (=-stdlib=libc++=) |
+   | Apple Clang | Xcode 16 or later                                        |
+   | MSVC        | Visual Studio 2022                                       |
 
    CI builds and tests each of these on every push.
 
@@ -98,12 +97,12 @@
     ctest --test-dir build --output-on-failure
     #+end_src
 
-    | CMake option                | Default         | Meaning                              |
-    |-----------------------------+-----------------+--------------------------------------|
-    | =HEKATE_ENABLE_TESTS=       | ON (top level)  | Build the tests                      |
-    | =HEKATE_ENABLE_EXAMPLES=    | ON (top level)  | Build the examples                   |
-    | =HEKATE_ENABLE_DOCS=        | OFF             | Build Doxygen docs                   |
-    | =HEKATE_WARNINGS_AS_ERRORS= | OFF             | Warnings in examples/tests are errors |
+    | CMake option              | Default        | Meaning                               |
+    |---------------------------+----------------+---------------------------------------|
+    | =HEKATE_ENABLE_TESTS=       | ON (top level) | Build the tests                       |
+    | =HEKATE_ENABLE_EXAMPLES=    | ON (top level) | Build the examples                    |
+    | =HEKATE_ENABLE_DOCS=        | OFF            | Build Doxygen docs                    |
+    | =HEKATE_WARNINGS_AS_ERRORS= | OFF            | Warnings in examples/tests are errors |
 
     Tests and examples are only on by default when Hekate is the
     top-level project, so they don't build inside yours.
@@ -168,13 +167,13 @@
 
     Inside a build function, add things with =<<=:
 
-    | Declaration           | Adds                                   |
-    |-----------------------+----------------------------------------|
-    | =opt<T, Q>(...)=      | an option                              |
-    | =param<T, Min, Max>(...)= | a positional parameter             |
-    | =cmd(...)=            | a sub-command                          |
-    | =about("text")=       | a description, shown in help           |
-    | a callable            | the run callback                       |
+    | Declaration             | Adds                         |
+    |-------------------------+------------------------------|
+    | =opt<T, Q>(...)=          | an option                    |
+    | =param<T, Min, Max>(...)= | a positional parameter       |
+    | =cmd(...)=                | a sub-command                |
+    | =about("text")=           | a description, shown in help |
+    | a callable              | the run callback             |
 
     Sub-commands nest to any depth. When a sub-command's name appears
     on the command line, everything after it belongs to that
@@ -197,13 +196,13 @@
     description. An option may have any number of names.
 
 **** Option Types
-     | Type            | Value                                                | Example        |
-     |-----------------+------------------------------------------------------+----------------|
-     | =type::flag=    | none; true if given. Long flags also accept =--no-x= | =-a=, =--all=  |
-     | =type::numeric= | a floating-point number                              | =-n 3=         |
-     | =type::unitary= | a number with an optional unit suffix                | =--speed 10.4ms= |
-     | =type::string=  | any string                                           | =-o out.txt=   |
-     | =type::base=    | any string, no validation                            |                |
+     | Type          | Value                                              | Example        |
+     |---------------+----------------------------------------------------+----------------|
+     | =type::flag=    | none; true if given. Long flags also accept =--no-x= | =-a=, =--all=      |
+     | =type::numeric= | a floating-point number                            | =-n 3=           |
+     | =type::unitary= | a number with an optional unit suffix              | =--speed 10.4ms= |
+     | =type::string=  | any string                                         | =-o out.txt=     |
+     | =type::base=    | any string, no validation                          |                |
 
      Numeric and unitary values are checked while parsing, so bad input
      is reported as an error rather than surfacing later.
@@ -234,16 +233,16 @@
     =cp a b c d= gives =src= = =a b c= and =dst= = =d=.
 
 *** Command-Line Syntax
-    | Syntax                     | Meaning                                       |
-    |----------------------------+-----------------------------------------------|
-    | =--name value=, =--name=value= | long option with a value                  |
-    | =-n value=, =-nvalue=, =-n=value= | short option with a value              |
-    | =-abf=                     | grouped short flags; the last may take a value (=-abn2=) |
-    | =-vvv=                     | a flag given three times (see =count=)        |
-    | =--no-name=                | sets a long flag to false                     |
-    | =--=                       | everything after is a positional argument     |
-    | =-=                        | a positional argument (e.g. stdin)            |
-    | =-5=, =-1.5=               | positional numbers, unless =-5= is an option  |
+    | Syntax                      | Meaning                                                |
+    |-----------------------------+--------------------------------------------------------|
+    | =--name value=, =--name=value=  | long option with a value                               |
+    | =-n value=, =-nvalue=, =-n=value= | short option with a value                              |
+    | =-abf=                        | grouped short flags; the last may take a value (=-abn2=) |
+    | =-vvv=                        | a flag given three times (see =count=)                   |
+    | =--no-name=                   | sets a long flag to false                              |
+    | =--=                          | everything after is a positional argument              |
+    | =-=                           | a positional argument (e.g. stdin)                     |
+    | =-5=, =-1.5=                    | positional numbers, unless =-5= is an option             |
 
     An option that takes a value always consumes the next argument,
     so =--count -7= works. Options may be repeated; all values are
@@ -254,20 +253,20 @@
     Option names can be written as =-a=, =--all= or =all=. Lookups
     search the command first and then its ancestors.
 
-    | Call                   | Returns                                        |
-    |------------------------+------------------------------------------------|
-    | =flag("all")=          | =bool=: given and not negated                  |
-    | =has("all")=           | =bool=: given at all, including =--no-all=     |
-    | =count("-v")=          | how many times given                           |
-    | =value("-o")=          | =std::optional<std::string>=, last value       |
-    | =values("-I")=         | all values, in order                           |
-    | =number("count")=      | =std::optional<double>=                        |
-    | =unitary("speed")=     | =std::optional<unitary_value>= ={value, unit}= |
-    | =params(i)=            | arguments assigned to the i-th =param=         |
-    | =args()=               | all positional arguments of this command       |
-    | =path()=               | e.g. ="app fly through"=                       |
-    | =selected()=           | the sub-command chosen below this one, or null |
-    | =parent()=             | the parent command, or null                    |
+    | Call             | Returns                                        |
+    |------------------+------------------------------------------------|
+    | =flag("all")=      | =bool=: given and not negated                    |
+    | =has("all")=       | =bool=: given at all, including =--no-all=         |
+    | =count("-v")=      | how many times given                           |
+    | =value("-o")=      | =std::optional<std::string>=, last value         |
+    | =values("-I")=     | all values, in order                           |
+    | =number("count")=  | =std::optional<double>=                          |
+    | =unitary("speed")= | =std::optional<unitary_value>= ={value, unit}=     |
+    | =params(i)=        | arguments assigned to the i-th =param=           |
+    | =args()=           | all positional arguments of this command       |
+    | =path()=           | e.g. ="app fly through"=                         |
+    | =selected()=       | the sub-command chosen below this one, or null |
+    | =parent()=         | the parent command, or null                    |
 
     Asking for an option that isn't defined on the command or any
     ancestor throws =std::invalid_argument=, so typos show up at once.
@@ -330,6 +329,28 @@
 
    Options of ancestor commands are accepted anywhere in a
    sub-command's body.
+
+** Comparison with Other Parsers
+   How Hekate stacks up against the most common C++ command-line
+   parsers. Details for the other libraries may have changed since
+   this was written; check their own documentation for the latest.
+
+   | Feature                              | Hekate                                                                       | CLI11                               | cxxopts        | argparse (p-ranav) | Boost.Program_options | Lyra       |
+   |--------------------------------------+------------------------------------------------------------------------------+-------------------------------------+----------------+--------------------+-----------------------+------------|
+   | Standard                             | C++23                                                                        | C++11                               | C++11          | C++17              | C++11 + Boost         | C++11      |
+   | Header-only                          | Yes (~870 lines)                                                             | Yes (single header, ~10k lines)     | Yes            | Yes                | No                    | Yes        |
+   | Nested sub-commands                  | Any depth, first-class                                                       | Any depth                           | No             | Yes (subparsers)   | Manual                | Basic      |
+   | Ancestor options inside sub-commands | Yes, by default                                                              | Only with =fallthrough()=             | n/a            | No                 | n/a                   | No         |
+   | Callbacks / exit codes               | Chain from root down; first non-zero wins                                    | Per-subcommand callbacks            | No             | No                 | No                    | No         |
+   | Binds to your variables              | No (string lookups)                                                          | Yes                                 | Via =as<T>()=    | =get<T>()=           | Yes                   | Yes        |
+   | Validators / choices / ranges        | Parse-time number checks only                                                | Rich                                | Minimal        | =choices=, actions   | Custom notifiers      | Some       |
+   | Config files / env vars              | Roadmap                                                                      | Both                                | No             | No                 | Both                  | No         |
+   | Unique extras                        | =unitary= values (=10.4ms=), reusable build functions, compile-time =param= bounds | Option groups, exclusions, TOML/INI | Small and fast | Python-like API    | Mature, ubiquitous    | Composable |
+
+   In short: Hekate's strengths are deep sub-command trees, options
+   inherited by sub-commands, and a compact declaration syntax. Its
+   main gaps are typed access and user-defined value types (both on
+   the [[#roadmap][Roadmap]]) and restricting values to fixed choices.
 
 ** Roadmap
    Ideas from the original design that are not implemented yet:
