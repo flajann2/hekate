@@ -1,279 +1,872 @@
 #pragma once
+/**
+ * Hekate — a header-only command-line parser for C++23 with nested
+ * sub-commands of arbitrary depth.
+ *
+ *   cli app("app",
+ *           [](cmd &c) {
+ *             c << opt<type::flag>("-v", "--verbose", "Talk more")
+ *               << cmd("fly", [](cmd &c) {
+ *                    c << opt<type::unitary>("--speed", "Speed of movement")
+ *                      << param<type::string, 1>("comments", "Comments");
+ *                  });
+ *           });
+ *   return app(argc, argv);
+ */
 
+#include <version>
+
+#if !defined(__cpp_lib_expected) || !defined(__cpp_concepts) ||            \
+    !__has_include(<format>)
+#error "Hekate requires C++23 (std::expected, std::format, concepts)"
+#endif
+
+#include <algorithm>
 #include <cctype>
+#include <cerrno>
+#include <cstdlib>
+#include <charconv>
+#include <concepts>
+#include <cstddef>
+#include <expected>
+#include <format>
 #include <functional>
 #include <iostream>
-#include <limits>
 #include <memory>
+#include <optional>
+#include <ostream>
+#include <span>
+#include <stdexcept>
 #include <string>
-#include <typeinfo>
-#include <unordered_map>
+#include <string_view>
+#include <system_error>
+#include <type_traits>
 #include <utility>
-#include <variant>
 #include <vector>
-#include <algorithm>
 
-/// Hekate Library includes
-/// Order is important for combiner script
+#include "version.h"
+
 namespace hekate {
-  /// For some parmeters, we need to denote
-  /// an unbounded quantity.
-  constexpr int unbounded = -1;
 
-  /// opt types:
-  ///   base
-  ///   numeric
-  ///   string
-  ///   flag
-  ///   unitary
+  /// Upper bound meaning "as many as are given".
+  inline constexpr int unbounded = -1;
+
+  /// Option / parameter value types.
+  ///   base     raw string, no validation
+  ///   numeric  floating-point number
+  ///   string   string
+  ///   flag     boolean switch, takes no value (supports --no-xxx)
+  ///   unitary  number with an optional unit suffix, e.g. 10.4ms
   enum class type { base, numeric, string, flag, unitary };
 
-  /// qualifiers:
-  ///   required
-  ///   optional (the default)
+  /// Qualifiers: optional is the default.
   enum class qual { required, optional };
 
-  // forward references
-  class cli;
-  class cmd;
-
   using main_args_t = std::vector<std::string>;
-  using main_args_iterator_t = main_args_t::const_iterator;
 
-  using nested_f = std::function<void(cmd &)>;
-  using command_f = std::function<void(cmd &)>;
+  /// A number with a unit suffix, e.g. "10.4ms" -> {10.4, "ms"}.
+  struct unitary_value {
+    double value = 0.0;
+    std::string unit;
+    bool operator==(const unitary_value &) const = default;
+  };
 
-  /// Helper functions
-  std::string str_tolower(const std::string &s_) {
-    std::string s = s_;
-    std::transform(s.begin(), s.end(), s.begin(),
-                   [](unsigned char c) { return std::tolower(c); });
-    return s;
-  }
+  /// Thrown for bad user input on the command line.
+  class parse_error : public std::runtime_error {
+    std::string m_path;
 
-  std::string str_toupper(const std::string &s_) {
-    std::string s = s_;
-    std::transform(s.begin(), s.end(), s.begin(),
-                   [](unsigned char c) { return std::toupper(c); });
-    return s;
-  }
+  public:
+    parse_error(const std::string &msg, std::string command_path)
+        : std::runtime_error(msg), m_path(std::move(command_path)) {}
+    /// e.g. "app fly through"
+    const std::string &command_path() const noexcept { return m_path; }
+  };
 
-  /// Syntax
+  class cmd;
+  class cli;
 
-  using key_t = std::string;
+  namespace detail {
+    inline bool starts_with_dash(std::string_view s) {
+      return !s.empty() && s.front() == '-';
+    }
 
-  // syntax_ is a designator for syntax type.
-  /// opt uses visitor pattern to work here
-  using syntax_opt_t = std::vector<std::function<bool(cmd &cmd, key_t tok)>>;
-  /// param uses the visitor pattern
-  using syntax_param_t = std::vector<std::function<void(cmd &cmd, key_t tok)>>;
-  /// Alas, forward refercing issues with map necessitates this!!!!
-  using cmd_ptr_t = std::shared_ptr<cmd>;
-  /// subcommands in actuality
-  using syntax_cmd_t = std::unordered_map<key_t, cmd_ptr_t>;
+    inline std::string_view strip_dashes(std::string_view s) {
+      while (!s.empty() && s.front() == '-') s.remove_prefix(1);
+      return s;
+    }
 
-  /** The hetake base class
-   */
-  class base {
-  protected:
-    /// does its parsing and returns the new position of the iterator.
-    virtual main_args_iterator_t parse(main_args_iterator_t it,
-                                       main_args_iterator_t it_end){};
+    inline bool is_negative_number(std::string_view s) {
+      return s.size() >= 2 && s[0] == '-' &&
+             (std::isdigit(static_cast<unsigned char>(s[1])) || s[1] == '.');
+    }
 
-    virtual bool is_flag(const std::string &token) { return token[0] == '-'; }
+    /// Parses the leading number of s; returns the number and how many
+    /// characters were consumed.
+    inline std::expected<std::pair<double, std::size_t>, std::string>
+    leading_number(std::string_view s) {
+      double v = 0.0;
+      std::size_t skip = 0;
+      // from_chars rejects a leading '+'; accept it ourselves.
+      if (!s.empty() && s.front() == '+') skip = 1;
+      std::size_t used = 0;
+#if defined(__cpp_lib_to_chars)
+      const char *first = s.data() + skip;
+      auto [ptr, ec] = std::from_chars(first, s.data() + s.size(), v);
+      if (ec != std::errc{}) used = 0;
+      else used = static_cast<std::size_t>(ptr - first);
+#else
+      // Fallback for standard libraries without floating-point from_chars
+      // (e.g. libc++ before 20). strtod is locale-dependent, so only
+      // accept what from_chars would: digits, '.', exponent, sign.
+      std::string tmp(s.substr(skip));
+      if (!tmp.empty() && (tmp.front() == '-' || tmp.front() == '.' ||
+                           std::isdigit(static_cast<unsigned char>(tmp.front())))) {
+        errno = 0;
+        char *end = nullptr;
+        v = std::strtod(tmp.c_str(), &end);
+        used = (errno == ERANGE) ? 0 : static_cast<std::size_t>(end - tmp.c_str());
+        // strtod also parses hex, inf and nan; from_chars (general) does not
+        if (tmp.find_first_of("xXnN") < used) used = 0;
+      }
+#endif
+      if (used == 0)
+        return std::unexpected(std::format("'{}' is not a number", s));
+      return std::pair{v, skip + used};
+    }
 
-    virtual bool is_command(const std::string &token) { return false; }
+    inline std::expected<double, std::string> to_number(std::string_view s) {
+      auto r = leading_number(s);
+      if (!r) return std::unexpected(r.error());
+      if (r->second != s.size())
+        return std::unexpected(std::format("'{}' is not a number", s));
+      return r->first;
+    }
 
-    virtual bool is_parameter(const std::string &token) {
-      return !is_flag(token) && !is_command(token);
+    inline std::expected<unitary_value, std::string>
+    to_unitary(std::string_view s) {
+      auto r = leading_number(s);
+      if (!r)
+        return std::unexpected(
+            std::format("'{}' is not a number with an optional unit", s));
+      return unitary_value{r->first, std::string(s.substr(r->second))};
+    }
+
+    /// Validates a value against its declared type.
+    inline std::expected<void, std::string> check(type t, std::string_view v) {
+      switch (t) {
+      case type::numeric:
+        if (auto r = to_number(v); !r) return std::unexpected(r.error());
+        break;
+      case type::unitary:
+        if (auto r = to_unitary(v); !r) return std::unexpected(r.error());
+        break;
+      default:
+        break;
+      }
+      return {};
+    }
+
+    inline std::string_view placeholder(type t) {
+      switch (t) {
+      case type::numeric: return "<number>";
+      case type::unitary: return "<number[unit]>";
+      default: return "<value>";
+      }
+    }
+
+    struct option_spec {
+      type kind = type::flag;
+      qual q = qual::optional;
+      std::vector<std::string> names; // "-a", "--all"
+      std::string description;
+
+      bool takes_value() const { return kind != type::flag; }
+
+      bool matches(std::string_view query) const {
+        const bool dashed = starts_with_dash(query);
+        return std::ranges::any_of(names, [&](const std::string &n) {
+          return dashed ? n == query : strip_dashes(n) == query;
+        });
+      }
+
+      /// Longest name, used in messages ("--all" rather than "-a").
+      const std::string &display_name() const {
+        return *std::ranges::max_element(names, {}, &std::string::size);
+      }
+    };
+
+    struct param_spec {
+      type kind = type::string;
+      int min = 0;
+      int max = unbounded;
+      std::string name;
+      std::string description;
+
+      std::string usage() const {
+        std::string base = std::format("<{}>", name);
+        if (max == unbounded || max > 1) base += "...";
+        return min == 0 ? std::format("[{}]", base) : base;
+      }
+    };
+
+    struct opt_result {
+      std::size_t count = 0;   // times given (flags: -vvv -> 3)
+      bool negated = false;    // --no-xxx was the last word on it
+      std::vector<std::string> values;
+    };
+
+    template <typename F>
+    concept void_callback = std::invocable<F, cmd &> &&
+                            std::is_void_v<std::invoke_result_t<F, cmd &>>;
+    template <typename F>
+    concept int_callback =
+        std::invocable<F, cmd &> &&
+        std::convertible_to<std::invoke_result_t<F, cmd &>, int>;
+  } // namespace detail
+
+  /// An option: opt<type::flag>("-a", "--all", "Description").
+  /// Every argument starting with '-' is a name; the (single) other
+  /// argument, if any, is the description.
+  template <type T, qual Q = qual::optional> class opt {
+  public:
+    detail::option_spec spec;
+
+    template <std::convertible_to<std::string_view>... Args>
+      requires(sizeof...(Args) >= 1)
+    explicit opt(const Args &...args) {
+      spec.kind = T;
+      spec.q = Q;
+      (add(std::string_view(args)), ...);
+      if (spec.names.empty())
+        throw std::invalid_argument(
+            "hekate: an opt needs at least one name starting with '-'");
+    }
+
+    static constexpr type get_type() { return T; }
+    static constexpr qual get_qual() { return Q; }
+
+  private:
+    void add(std::string_view s) {
+      if (detail::starts_with_dash(s)) {
+        const bool is_short = s.size() == 2 && s[1] != '-';
+        const bool is_long = s.size() > 2 && s[1] == '-' && s[2] != '-' &&
+                             s.find('=') == std::string_view::npos;
+        if (!is_short && !is_long)
+          throw std::invalid_argument(std::format(
+              "hekate: bad option name '{}' (use -x or --long-name)", s));
+        spec.names.emplace_back(s);
+      } else {
+        if (!spec.description.empty())
+          throw std::invalid_argument(std::format(
+              "hekate: opt has two descriptions: '{}' and '{}'",
+              spec.description, s));
+        spec.description = s;
+      }
     }
   };
 
-  /// Optional
-  template <type T, qual Q = qual::optional> class opt : public base {
+  /// A positional parameter: param<type::string, 1, unbounded>("files",
+  /// "Files to process"). With one argument, it is the description and
+  /// the name shown in usage is "arg".
+  template <type T, int Min = 0, int Max = unbounded> class param {
+    static_assert(T != type::flag, "a positional parameter cannot be a flag");
+    static_assert(Min >= 0, "Min must be >= 0");
+    static_assert(Max == unbounded || Max >= Min, "Max must be >= Min");
+    static_assert(Max != 0, "a parameter that accepts nothing is useless");
+
   public:
-    template <typename... Args> opt(const Args &... args) {}
+    detail::param_spec spec;
 
-    type get_type() { return T; }
-    qual get_qual() { return Q; }
+    explicit param(std::string description)
+        : param("arg", std::move(description)) {}
+    param(std::string name, std::string description) {
+      spec = {T, Min, Max, std::move(name), std::move(description)};
+    }
 
-    bool operator()(cmd &cmd, std::string tok) {}
+    static constexpr type get_type() { return T; }
+    static constexpr int get_min() { return Min; }
+    static constexpr int get_max() { return Max; }
   };
 
-  /// Parameter
-  template <type T, int min = 0, int max = std::numeric_limits<int>::max()>
-  class param : public base {
-    std::string description_;
-
-  public:
-    explicit param(const std::string &description)
-        : description_(description) {}
-    void operator()(cmd &cmd, std::string tok) {}
-
-    type get_type() { return T; }
-    int get_min() { return min; }
-    int get_max() { return max; }
-
+  /// Description for a cmd: c << about("Walk somewhere").
+  struct about {
+    std::string text;
   };
 
   /**
-   * Base class for cmd like cmd and cli.
+   * A command. Commands nest to any depth; the tree is owned by the
+   * root (normally a cli).
    */
-  class cmd : public base {
+  class cmd {
+  public:
+    using build_f = std::function<void(cmd &)>;
+    using run_f = std::function<int(cmd &)>;
 
-    friend std::ostream &operator<<(std::ostream &os, cmd const &c);
+    explicit cmd(std::string name, build_f build = {}, run_f run = {})
+        : m_name(std::move(name)), m_run(std::move(run)) {
+      if (detail::starts_with_dash(m_name))
+        throw std::invalid_argument(std::format(
+            "hekate: command name '{}' must not start with '-'", m_name));
+      if (build) build(*this);
+    }
+
+    /// Accepts void-returning run callbacks too.
+    template <detail::void_callback F>
+    cmd(std::string name, build_f build, F &&run)
+        : cmd(std::move(name), std::move(build), wrap(std::forward<F>(run))) {
+    }
+
+    cmd(const cmd &) = delete;
+    cmd &operator=(const cmd &) = delete;
+    cmd(cmd &&other) noexcept { steal(std::move(other)); }
+    cmd &operator=(cmd &&other) noexcept {
+      if (this != &other) steal(std::move(other));
+      return *this;
+    }
+    virtual ~cmd() = default;
+
+    // ---------------------------------------------------------------- DSL
+
+    template <type T, qual Q> cmd &operator<<(opt<T, Q> o) {
+      for (const auto &n : o.spec.names)
+        if (find_local_option(n))
+          throw std::logic_error(std::format(
+              "hekate: option '{}' defined twice in '{}'", n, m_name));
+      m_opts.push_back(std::move(o.spec));
+      m_results.emplace_back();
+      return *this;
+    }
+
+    template <type T, int Min, int Max> cmd &operator<<(param<T, Min, Max> p) {
+      m_params.push_back(std::move(p.spec));
+      return *this;
+    }
+
+    cmd &operator<<(cmd &&sub) {
+      if (find_sub(sub.m_name))
+        throw std::logic_error(std::format(
+            "hekate: sub-command '{}' defined twice in '{}'", sub.m_name,
+            m_name));
+      auto &child = m_subs.emplace_back(std::make_unique<cmd>(std::move(sub)));
+      child->m_parent = this;
+      return *this;
+    }
+
+    cmd &operator<<(about a) {
+      m_about = std::move(a.text);
+      return *this;
+    }
+
+    /// Run callback; may return void or an exit code.
+    template <typename F>
+      requires detail::void_callback<F> || detail::int_callback<F>
+    cmd &operator<<(F &&run) {
+      m_run = wrap(std::forward<F>(run));
+      return *this;
+    }
+
+    // -------------------------------------------------------------- query
+    // Valid after parsing, e.g. inside a run callback. Option lookups
+    // search this command first and then its ancestors, so a leaf
+    // callback can read global options. Names may be given as "-a",
+    // "--all" or "all".
+
+    const std::string &name() const noexcept { return m_name; }
+    const std::string &description() const noexcept { return m_about; }
+    cmd *parent() const noexcept { return m_parent; }
+    /// Did this command appear on the command line?
+    bool invoked() const noexcept { return m_invoked; }
+    /// The sub-command chosen below this one, if any.
+    const cmd *selected() const noexcept { return m_selected; }
+
+    /// "app fly through"
+    std::string path() const {
+      return m_parent ? std::format("{} {}", m_parent->path(), m_name)
+                      : m_name;
+    }
+
+    /// Was the option given at all (including --no-xxx)?
+    bool has(std::string_view option) const {
+      return result(option).count > 0;
+    }
+
+    /// Flag state: given and not negated by --no-xxx.
+    bool flag(std::string_view option) const {
+      const auto &r = result(option);
+      return r.count > 0 && !r.negated;
+    }
+
+    /// How many times the option was given (-vvv -> 3).
+    std::size_t count(std::string_view option) const {
+      return result(option).count;
+    }
+
+    /// Every value given for a repeatable option, in order.
+    std::span<const std::string> values(std::string_view option) const {
+      return result(option).values;
+    }
+
+    /// Last value given, if any.
+    std::optional<std::string> value(std::string_view option) const {
+      const auto &v = result(option).values;
+      if (v.empty()) return std::nullopt;
+      return v.back();
+    }
+
+    std::optional<double> number(std::string_view option) const {
+      auto v = value(option);
+      if (!v) return std::nullopt;
+      return detail::to_number(*v).value(); // validated during parse
+    }
+
+    std::optional<unitary_value> unitary(std::string_view option) const {
+      auto v = value(option);
+      if (!v) return std::nullopt;
+      return detail::to_unitary(*v).value();
+    }
+
+    /// All positional arguments of this command.
+    std::span<const std::string> args() const noexcept {
+      return m_positionals;
+    }
+
+    /// Positional arguments assigned to the param declared at `slot`
+    /// (0-based, in declaration order).
+    std::span<const std::string> params(std::size_t slot) const {
+      if (slot >= m_slots.size())
+        throw std::out_of_range(std::format(
+            "hekate: '{}' has no param slot {}", m_name, slot));
+      auto [off, len] = m_slots[slot];
+      return std::span(m_positionals).subspan(off, len);
+    }
+
+    /// Direct child by name, or nullptr.
+    cmd *find_sub(std::string_view name) const {
+      auto it = std::ranges::find_if(
+          m_subs, [&](const auto &s) { return s->m_name == name; });
+      return it == m_subs.end() ? nullptr : it->get();
+    }
+
+    // --------------------------------------------------------------- help
+
+    std::string usage() const {
+      std::string u = std::format("Usage: {}", path());
+      if (!m_opts.empty() || !help_shadowed()) u += " [options]";
+      for (const auto &p : m_params) u += " " + p.usage();
+      if (!m_subs.empty())
+        u += (m_run || !m_params.empty()) ? " [<command> ...]"
+                                          : " <command> ...";
+      return u;
+    }
+
+    void print_help(std::ostream &os) const {
+      os << usage() << "\n";
+      if (!m_about.empty()) os << "\n" << m_about << "\n";
+
+      std::vector<std::pair<std::string, std::string>> rows;
+      auto section = [&](std::string_view title) {
+        if (rows.empty()) return;
+        std::size_t w = 0;
+        for (const auto &[l, r] : rows) w = std::max(w, l.size());
+        os << "\n" << title << ":\n";
+        for (const auto &[l, r] : rows)
+          os << std::format("  {:<{}}  {}\n", l, w, r);
+        rows.clear();
+      };
+
+      for (const auto &p : m_params) {
+        std::string range =
+            p.max == unbounded ? std::format("{}+", p.min)
+            : p.min == p.max   ? std::format("{}", p.min)
+                               : std::format("{}-{}", p.min, p.max);
+        rows.emplace_back(std::format("<{}>", p.name),
+                          std::format("{} ({})", p.description, range));
+      }
+      section("Arguments");
+
+      for (const auto &o : m_opts) {
+        std::string l;
+        for (const auto &n : o.names) l += (l.empty() ? "" : ", ") + n;
+        if (o.takes_value())
+          l += std::format(" {}", detail::placeholder(o.kind));
+        std::string r = o.description;
+        if (o.kind == type::flag && o.display_name().starts_with("--"))
+          r += std::format(" (negate with --no-{})",
+                           detail::strip_dashes(o.display_name()));
+        if (o.q == qual::required) r += " [required]";
+        rows.emplace_back(std::move(l), std::move(r));
+      }
+      if (!help_shadowed()) rows.emplace_back("-h, --help", "Show this help");
+      section("Options");
+
+      for (const auto &s : m_subs) rows.emplace_back(s->m_name, s->m_about);
+      section("Commands");
+    }
+
+    friend std::ostream &operator<<(std::ostream &os, const cmd &c) {
+      c.print_help(os);
+      return os;
+    }
 
   protected:
-    nested_f m_fcmd;
-    /// command that will be executed iff there are no errors
-    /// in the options and parameters for this cmd.
-    command_f m_frun;
+    /// Parses args starting at index i. Descends into a sub-command when
+    /// one is named; everything after it belongs to that sub-command
+    /// (options of ancestors are still accepted there).
+    void parse_from(std::span<const std::string> args, std::size_t i) {
+      m_invoked = true;
+      bool only_positional = false;
 
-    syntax_opt_t m_sopts;
-    syntax_cmd_t m_scmds;
-    syntax_param_t m_sparams;
-    bool m_visited = false;
+      while (i < args.size()) {
+        const std::string &tok = args[i];
 
-  public:
-    const std::string m_name;
+        if (!only_positional && tok == "--") {
+          only_positional = true;
+          ++i;
+          continue;
+        }
 
-    cmd(const std::string &name, nested_f fcmd, command_f frun = nullptr)
-        : m_name(name), m_fcmd(fcmd), m_frun(frun) {
-      m_fcmd(*this);
-    }
-    cmd() : m_name("<cmd>") {}
-    cmd(cmd &&c)
-        : m_name(std::move(c.m_name)), m_fcmd(std::move(c.m_fcmd)),
-          m_frun(std::move(c.m_frun)), m_sopts(std::move(c.m_sopts)),
-          m_scmds(std::move(c.m_scmds)), m_sparams(std::move(c.m_sparams)) {}
-    cmd(cmd &c)
-        : m_name(c.m_name), m_fcmd(c.m_fcmd), m_frun(c.m_frun),
-          m_sopts(c.m_sopts), m_scmds(c.m_scmds), m_sparams(c.m_sparams) {}
+        if (!only_positional && tok.starts_with("--")) {
+          i = parse_long(args, i);
+          continue;
+        }
 
-    virtual bool is_command(const key_t &token) override {
-      return m_scmds.find(token) != m_scmds.end();
-    }
+        if (!only_positional && tok.size() > 1 && tok[0] == '-' &&
+            !(detail::is_negative_number(tok) &&
+              !lookup(std::string{'-', tok[1]}).first)) {
+          i = parse_short(args, i);
+          continue;
+        }
 
-    virtual void parse_flag(std::string flag) {
-      std::cout << "FLAG: " << flag << '\n';
-    }
+        if (!only_positional) {
+          if (cmd *sub = find_sub(tok)) {
+            m_selected = sub;
+            sub->parse_from(args, i + 1);
+            return;
+          }
+        }
 
-    virtual void parse_parameter(std::string parameter) {
-      std::cout << "PARM: " << parameter << '\n';
-    }
-
-    void parse_command(main_args_iterator_t &it, main_args_iterator_t &it_end) {
-      std::cout << "CMD: " << *it << '\n';
-      auto local_it = it++;
-      m_scmds[*local_it]->parse(it, it_end);
+        m_positionals.push_back(tok);
+        ++i;
+      }
     }
 
-    /**
-     * Indeed, it points to either a flag, a new command, or a parameter.
-     * parameters and flags are consumed, and commands are given to the
-     * matching child cmd.
-     */
-    main_args_iterator_t parse(main_args_iterator_t it,
-                               main_args_iterator_t it_end) override {
-      m_visited = true;
-      while (it != it_end) {
-        if (is_flag(*it)) {
-          parse_flag(*it);
-          ++it;
-        } else if (is_parameter(*it)) {
-          parse_parameter(*it);
-          ++it;
-        } else if (is_command(*it)) {
-          parse_command(it, it_end);
-        } else { // should never get here!
-          throw it;
+    /// Checks required options and assigns positionals to params, for
+    /// this command and every selected descendant.
+    void validate() {
+      for (std::size_t k = 0; k < m_opts.size(); ++k)
+        if (m_opts[k].q == qual::required && m_results[k].count == 0)
+          fail(std::format("missing required option '{}'",
+                           m_opts[k].display_name()));
+
+      assign_params();
+
+      if (!m_selected && !m_subs.empty() && !m_run && m_params.empty())
+        fail("expected a sub-command");
+
+      if (m_selected) m_selected->validate();
+    }
+
+    /// Runs callbacks from the root down the selected path. Stops at the
+    /// first non-zero exit code and returns it.
+    int run_callbacks() {
+      if (m_run)
+        if (int rc = m_run(*this); rc != 0) return rc;
+      return m_selected ? m_selected->run_callbacks() : 0;
+    }
+
+    void reset() {
+      m_invoked = false;
+      m_selected = nullptr;
+      m_positionals.clear();
+      m_slots.clear();
+      for (auto &r : m_results) r = {};
+      for (auto &s : m_subs) s->reset();
+    }
+
+    void rename(std::string n) { m_name = std::move(n); }
+
+    [[noreturn]] void fail(const std::string &msg) const {
+      throw parse_error(msg, path());
+    }
+
+  private:
+    std::string m_name;
+    std::string m_about;
+    cmd *m_parent = nullptr;
+    std::vector<detail::option_spec> m_opts;
+    std::vector<detail::param_spec> m_params;
+    std::vector<std::unique_ptr<cmd>> m_subs;
+    run_f m_run;
+
+    // parse results (cleared by reset())
+    std::vector<detail::opt_result> m_results; // parallel to m_opts
+    std::vector<std::string> m_positionals;
+    std::vector<std::pair<std::size_t, std::size_t>> m_slots;
+    cmd *m_selected = nullptr;
+    bool m_invoked = false;
+    const cmd *m_help = nullptr; // only meaningful on the root
+
+    template <typename F> static run_f wrap(F &&f) {
+      if constexpr (detail::void_callback<F>)
+        return [f = std::forward<F>(f)](cmd &c) mutable {
+          std::invoke(f, c);
+          return 0;
+        };
+      else
+        return [f = std::forward<F>(f)](cmd &c) mutable {
+          return static_cast<int>(std::invoke(f, c));
+        };
+    }
+
+    void steal(cmd &&o) noexcept {
+      m_name = std::move(o.m_name);
+      m_about = std::move(o.m_about);
+      m_parent = o.m_parent;
+      m_opts = std::move(o.m_opts);
+      m_params = std::move(o.m_params);
+      m_subs = std::move(o.m_subs);
+      m_run = std::move(o.m_run);
+      m_results = std::move(o.m_results);
+      m_positionals = std::move(o.m_positionals);
+      m_slots = std::move(o.m_slots);
+      m_selected = o.m_selected;
+      m_invoked = o.m_invoked;
+      m_help = o.m_help;
+      // children must point at the new owner, not the moved-from object
+      for (auto &s : m_subs) s->m_parent = this;
+    }
+
+    std::optional<std::size_t> find_local_option(std::string_view n) const {
+      for (std::size_t k = 0; k < m_opts.size(); ++k)
+        if (m_opts[k].matches(n)) return k;
+      return std::nullopt;
+    }
+
+    /// Finds an option here or in an ancestor.
+    std::pair<cmd *, std::size_t> lookup(std::string_view n) {
+      for (cmd *c = this; c; c = c->m_parent)
+        if (auto k = c->find_local_option(n)) return {c, *k};
+      return {nullptr, 0};
+    }
+
+    std::pair<const cmd *, std::size_t> lookup(std::string_view n) const {
+      for (const cmd *c = this; c; c = c->m_parent)
+        if (auto k = c->find_local_option(n)) return {c, *k};
+      return {nullptr, 0};
+    }
+
+    const detail::opt_result &result(std::string_view n) const {
+      auto [owner, k] = lookup(n);
+      if (!owner)
+        throw std::invalid_argument(std::format(
+            "hekate: no option '{}' visible from '{}'", n, path()));
+      return owner->m_results[k];
+    }
+
+    bool help_shadowed() const {
+      return find_local_option("-h") || find_local_option("--help");
+    }
+
+    void request_help() {
+      cmd *root = this;
+      while (root->m_parent) root = root->m_parent;
+      root->m_help = this;
+    }
+
+    void record(cmd *owner, std::size_t k, std::optional<std::string> value,
+                bool negated = false) {
+      const auto &spec = owner->m_opts[k];
+      auto &r = owner->m_results[k];
+      if (value) {
+        if (auto ok = detail::check(spec.kind, *value); !ok)
+          fail(std::format("option '{}': {}", spec.display_name(),
+                           ok.error()));
+        r.values.push_back(std::move(*value));
+      }
+      ++r.count;
+      r.negated = negated;
+    }
+
+    std::size_t parse_long(std::span<const std::string> args, std::size_t i) {
+      std::string_view tok = args[i];
+      std::string_view name = tok;
+      std::optional<std::string> inline_value;
+      if (auto eq = tok.find('='); eq != std::string_view::npos) {
+        name = tok.substr(0, eq);
+        inline_value = std::string(tok.substr(eq + 1));
+      }
+
+      auto [owner, k] = lookup(name);
+      bool negated = false;
+      if (!owner && name.starts_with("--no-")) {
+        auto positive = std::format("--{}", name.substr(5));
+        auto [o2, k2] = lookup(positive);
+        if (o2 && o2->m_opts[k2].kind == type::flag) {
+          owner = o2;
+          k = k2;
+          negated = true;
         }
       }
-      return it;
-    }
 
-    /// Note that this is a synchronous call, as it will not return
-    /// unless the callbacks return themselves!
-    void invoke_callbacks() {
-      if (m_frun && m_visited) {
-        m_frun(*this);
+      if (!owner) {
+        if ((name == "--help") && !help_shadowed()) {
+          request_help();
+          return args.size(); // stop parsing
+        }
+        fail(std::format("unknown option '{}'", name));
       }
-      for (auto [key, sub_frun] : m_scmds) {
-        sub_frun->invoke_callbacks();
+
+      const auto &spec = owner->m_opts[k];
+      if (!spec.takes_value()) {
+        if (inline_value)
+          fail(std::format("option '{}' does not take a value", name));
+        record(owner, k, std::nullopt, negated);
+        return i + 1;
       }
+      if (inline_value) {
+        record(owner, k, std::move(inline_value));
+        return i + 1;
+      }
+      if (i + 1 >= args.size())
+        fail(std::format("option '{}' needs a value", name));
+      record(owner, k, args[i + 1]);
+      return i + 2;
     }
 
-    /// opt DSL
-    template <type T, qual Q> cmd &operator<<(opt<T, Q> &&o) {
-      m_sopts.emplace_back(std::function<bool(cmd & c, std::string tok)>(o));
-      return *this;
+    /// -abc (grouped flags), -n2, -n=2, -n 2
+    std::size_t parse_short(std::span<const std::string> args,
+                            std::size_t i) {
+      std::string_view tok = args[i];
+      for (std::size_t j = 1; j < tok.size(); ++j) {
+        std::string name{'-', tok[j]};
+        auto [owner, k] = lookup(name);
+        if (!owner) {
+          if (name == "-h" && !help_shadowed()) {
+            request_help();
+            return args.size();
+          }
+          fail(j == 1 ? std::format("unknown option '{}'", name)
+                      : std::format("unknown option '{}' in '{}'", name, tok));
+        }
+        if (!owner->m_opts[k].takes_value()) {
+          record(owner, k, std::nullopt);
+          continue;
+        }
+        std::string_view rest = tok.substr(j + 1);
+        if (rest.starts_with('=')) rest.remove_prefix(1);
+        if (!rest.empty()) {
+          record(owner, k, std::string(rest));
+          return i + 1;
+        }
+        if (i + 1 >= args.size())
+          fail(std::format("option '{}' needs a value", name));
+        record(owner, k, args[i + 1]);
+        return i + 2;
+      }
+      return i + 1;
     }
 
-    /// param DSL
-    template <type T, int... NX> cmd &operator<<(param<T, NX...> &&p) {
-      m_sparams.emplace_back(std::function<void(cmd &, std::string tok)>(p));
-      return *this;
+    /// Distributes positionals over params left to right: each param
+    /// takes as many as it may while leaving enough for the minimums of
+    /// the params after it.
+    void assign_params() {
+      const std::size_t n = m_positionals.size();
+      std::size_t used = 0;
+      m_slots.clear();
+      for (std::size_t k = 0; k < m_params.size(); ++k) {
+        const auto &p = m_params[k];
+        std::size_t later_min = 0;
+        for (std::size_t m = k + 1; m < m_params.size(); ++m)
+          later_min += static_cast<std::size_t>(m_params[m].min);
+        const std::size_t avail =
+            n - used > later_min ? n - used - later_min : 0;
+        if (avail < static_cast<std::size_t>(p.min))
+          fail(p.min == 1
+                   ? std::format("missing argument <{}>", p.name)
+                   : std::format("<{}> needs at least {} values, got {}",
+                                 p.name, p.min, avail));
+        const std::size_t take =
+            p.max == unbounded
+                ? avail
+                : std::min(avail, static_cast<std::size_t>(p.max));
+        for (std::size_t m = used; m < used + take; ++m)
+          if (auto ok = detail::check(p.kind, m_positionals[m]); !ok)
+            fail(std::format("argument <{}>: {}", p.name, ok.error()));
+        m_slots.emplace_back(used, take);
+        used += take;
+      }
+      if (used < n) fail(std::format("unexpected argument '{}'",
+                                     m_positionals[used]));
     }
 
-    /// cmd DSL
-    cmd &operator<<(cmd &&m) {
-      m_scmds[m.m_name] = std::make_shared<cmd>(m);
-      return *this;
-    }
-
-    /// runnable DSL for the cli object
-    cmd &operator<<(command_f &&run) {
-      m_frun = std::move(run);
-      return *this;
-    }
+    friend class cli;
   };
 
   /**
-   * Main Hekate cli declaration.
+   * The root command.
    */
   class cli : public cmd {
-    friend std::ostream &operator<<(std::ostream &os, cli const &c);
-
-    // program name (from ac, av)
-    std::string progname;
-
   public:
-    cli(const std::string &name, nested_f fcmd, command_f frun = nullptr)
-        : cmd(name, fcmd, frun) {}
-    cli(cmd &&c) : cmd(c) {}
-    cli(cmd &c) : cmd(c) {}
-    cli(){};
+    explicit cli(std::string name = "", build_f build = {}, run_f run = {})
+        : cmd(std::move(name), std::move(build), std::move(run)) {}
 
-    /// Process directly from the ac,av from main()
-    template <typename AC, typename AV> AC operator()(AC argc, AV argv) {
-      main_args_t args;
+    template <detail::void_callback F>
+    cli(std::string name, build_f build, F &&run)
+        : cmd(std::move(name), std::move(build), std::forward<F>(run)) {}
 
-      progname = argv[0];
-      for (int i = 1; i < argc; ++i) {
-        args.push_back(argv[i]);
+    explicit cli(cmd &&c) : cmd(std::move(c)) {}
+
+    /// Parse without running callbacks. Throws parse_error on bad input.
+    /// Returns the command whose help was requested (-h/--help), or
+    /// nullptr for a normal parse.
+    const cmd *parse(std::span<const std::string> args) {
+      reset();
+      m_help = nullptr;
+      parse_from(args, 0);
+      if (m_help) return m_help;
+      validate();
+      return nullptr;
+    }
+
+    /// Parse, then run callbacks root -> leaf. Errors go to `err` and
+    /// return 2; help goes to `out` and returns 0.
+    int operator()(std::span<const std::string> args,
+                   bool do_callbacks = true, std::ostream &out = std::cout,
+                   std::ostream &err = std::cerr) {
+      try {
+        if (const cmd *h = parse(args)) {
+          h->print_help(out);
+          return 0;
+        }
+      } catch (const parse_error &e) {
+        err << std::format("{}: error: {}\n", e.command_path(), e.what())
+            << std::format("Try '{} --help' for more information.\n",
+                           e.command_path());
+        return 2;
       }
+      return do_callbacks ? run_callbacks() : 0;
+    }
+
+    int operator()(const main_args_t &args, bool do_callbacks = true) {
+      return (*this)(std::span<const std::string>(args), do_callbacks);
+    }
+
+    /// Straight from main(). Uses argv[0]'s basename as the program name
+    /// if none was given.
+    int operator()(int argc, const char *const *argv) {
+      if (argc < 0 || (argc > 0 && !argv)) argc = 0;
+      if (name().empty() && argc > 0 && argv[0]) {
+        std::string_view p = argv[0];
+        if (auto s = p.find_last_of("/\\"); s != std::string_view::npos)
+          p.remove_prefix(s + 1);
+        rename(std::string(p));
+      }
+      main_args_t args;
+      for (int i = 1; i < argc; ++i)
+        if (argv[i]) args.emplace_back(argv[i]);
       return (*this)(args);
     }
 
-    /// this parses the incoming arguments from command-line
-    int operator()(const main_args_t &args, bool do_callbacks = true) {
-      for (auto s : args) {
-        std::cout << "-> " << s << '\n';
-      }
-      parse(args.begin(), args.end());
-      if (do_callbacks) {
-        invoke_callbacks();
-      }
-      return 0;
-    }
   };
-
-  /// Dump the cli to cout
-  std::ostream &operator<<(std::ostream &os, cmd const &c) {
-    for (auto [key, cmd] : c.m_scmds) {
-      os << *cmd;
-    }
-    return os;
-  }
 
 } // namespace hekate

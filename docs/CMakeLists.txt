@@ -3,7 +3,7 @@ find_package(Doxygen REQUIRED)
 # Prepare doxygen configuration file
 set(OUTDIR ${CMAKE_CURRENT_BINARY_DIR})
 set(DOXYGEN_INPUT ${PROJECT_SOURCE_DIR})
-set(DOXYGEN_EXAMPLE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/examples)
+set(DOXYGEN_EXAMPLE_PATH ${PROJECT_SOURCE_DIR}/examples)
 set(DOXYGEN_PROJECT_NAME ${PROJECT_NAME})
 string(TIMESTAMP DATE "%Y-%m-%d")
 configure_file(${CMAKE_CURRENT_SOURCE_DIR}/doxygen.cfg.in ${CMAKE_CURRENT_BINARY_DIR}/doxygen.cfg)

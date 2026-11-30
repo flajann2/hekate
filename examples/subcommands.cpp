@@ -1,49 +1,73 @@
 #include <hekate/hekate>
+
+#include <format>
 #include <iostream>
 
 using namespace hekate;
-using namespace std;
+
+// The "through" command is shared by "walk" and "fly"; a build function
+// can be reused anywhere in the tree.
+void through(cmd &c) {
+  c << about("Move through something")
+    << opt<type::unitary>("--speed", "Speed of movement, e.g. 10.4ms")
+    << param<type::string, 1>("comments", "Comments")
+    << [](cmd &c) {
+         std::cout << std::format("[{}] comments:", c.path());
+         for (const auto &s : c.params(0)) std::cout << ' ' << s;
+         std::cout << '\n';
+         if (auto sp = c.unitary("--speed"))
+           std::cout << std::format("  speed {} '{}'\n", sp->value, sp->unit);
+         // options of ancestors are visible here too
+         std::cout << std::format("  --all from root: {}\n", c.flag("--all"));
+       };
+}
 
 int main(int argc, char **argv) {
-  cli argline;
-  argline << opt<type::flag>("-a", "--all", "Newton's Inspiration")
-          << opt<type::flag>("-b", "--beta_mode", "For testing")
-          << opt<type::flag>("-f", "Force the situation")
-          << opt<type::numeric>("-n", "--count", "How many times to repeat")
-          << param<type::string, 0, 1>("Label to use")
+  cli app("subcommands", [](cmd &c) {
+    c << about("Demonstrates nested sub-commands.")
+      << opt<type::flag>("-a", "--all", "Newton's Inspiration")
+      << opt<type::flag>("-b", "--beta_mode", "For testing")
+      << opt<type::flag>("-f", "Force the situation")
+      << opt<type::numeric>("-n", "--count", "How many times to repeat")
+      << param<type::string, 0, 1>("label", "Label to use")
 
-          << cmd("walk",
-                 [](auto &c) {
-                   c << opt<type::numeric>("--stride", "")
-                     << cmd("through", [](auto &c) {
-                          c << opt<type::unitary>("--speed",
-                                                  "Speed of movement")
-                            << param<type::string, 1>("Comments");
-                        });
-                 })
+      << cmd("walk",
+             [](cmd &c) {
+               c << about("Walk somewhere")
+                 << opt<type::numeric>("--stride", "Stride length")
+                 << cmd("through", through);
+             })
 
-          << cmd("fly",
-                 [](auto &c) {
-                   c << opt<type::flag>("--fast", "Rapid movement")
-                     << cmd("through", [](auto &c) {
-                          c << opt<type::unitary>("--speed",
-                                                  "Speed of movement")
-                            << param<type::string, 1>("Comments");
-                        });
-                 },
-                 [](auto &cob) { cout << "RUNNABLE for fly invoked" << endl; })
+      << cmd("fly",
+             [](cmd &c) {
+               c << about("Fly somewhere")
+                 << opt<type::flag>("--fast", "Rapid movement")
+                 << cmd("through", through);
+             },
+             [](cmd &c) {
+               std::cout << std::format("[{}] fast={}\n", c.path(),
+                                        c.flag("--fast"));
+             })
 
-          << [](auto &cob) { cout << "MAIN RUUNNABLE invoked" << endl; };
+      << [](cmd &c) {
+           std::cout << std::format("[{}] all={} force={} count={}\n",
+                                    c.path(), c.flag("all"), c.flag("-f"),
+                                    c.number("count").value_or(1));
+         };
+  });
 
-  main_args_t a1{"-a", "-f", "walk", "--stride", "through", "--speed", "10"};
-  main_args_t a2{"-a", "-f", "fly", "--fast", "through", "--speed", "200"};
-
-  cout << "*** a1 main_args_t hard coded:" << endl;
-  argline(a1);
-  
-  cout << endl << "*** a2 main_args_t hard coded:" << endl;
-  argline(a2);
-
-  cout << endl << endl << "*** from cli parms:" << endl;
-  return argline(argc, argv);
+  if (argc <= 1) {
+    std::cout << "*** walk:\n";
+    app(main_args_t{"-a", "-f", "walk", "--stride", "3", "through", "--speed",
+                    "10", "over", "there"});
+    std::cout << "\n*** fly:\n";
+    app(main_args_t{"-af", "-n3", "fly", "--fast", "through",
+                    "--speed=200km/h", "they are birds you know"});
+    std::cout << "\n*** help for fly through:\n";
+    app(main_args_t{"fly", "through", "--help"});
+    std::cout << "\n*** an error:\n";
+    app(main_args_t{"fly", "through", "--speed", "fast", "x"});
+    return 0;
+  }
+  return app(argc, argv);
 }

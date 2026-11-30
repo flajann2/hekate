@@ -1,7 +1,9 @@
-a.out*
-*.swp
-/*build*
-/test_package/build
-/Makefile
-/CMakeFiles/*
-/cmake_install.cmake
+# out-of-source builds only: cmake -B build
+/build*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+CTestTestfile.cmake
+DartConfiguration.tcl
+compile_commands.json
+Testing/

@@ -1,4 +1,4 @@
-* Hekate: Powerful command-line parser for C++17 with sub-command support. :TOC_5_gh:
+* Hekate: Powerful command-line parser for C++23 with sub-command support. :TOC_5_gh:
   - [[#synopsis][Synopsis]]
     - [[#why-write-another-cli-parser][Why write another CLI parser?]]
   - [[#documentation][Documentation]]
@@ -27,7 +27,7 @@
 ** Synopsis
    *Hekate* provides all the features you expect in a
    powerful command line parser, with a beautiful,
-   minimal syntax and no dependencies beyond C++17. It
+   minimal syntax and no dependencies beyond C++23. It
    is header only, and relies on the CMake option to
    mark a module as header-only, so you can make this
    a submodule to your project.
@@ -41,9 +41,7 @@
    should make variables from the command line nearly as easy to define
    as any other variables. If most of your program is hidden in CLI
    parsing, this is a problem for readability.
--   or better: Should work with GCC 4.7+ (such as GCC 4.8 on CentOS
-   7) or above, or Clang 3.5+, or MSVC 2015+. (Note: for , Clang
-   3.4 only fails because of tests, GoogleMock does not support it.)
+-  C++23: GCC 13+, Clang 19+ (Clang 18 works with libc++) (MSVC untested).
 -  Work on Linux, macOS, and Windows.
 -  Clear help printing.
 -  Nice error messages.
@@ -188,31 +186,56 @@ to expand)
       edge around this case. The functors will be called
       in succession... 
 
-** TODO Example
-   This is an example of how Hekate works:
-   For the command line:
+** Example
+   Sub-commands nest to any depth. Everything after a sub-command's
+   name belongs to it, but options of its ancestors are still accepted
+   there and are readable from its callback.
 
    #+begin_src bash
-   application -a -b -f -n2 FLY --fast pigeon bluejay \
-               THROUGH --air --speed=10.4ms "they are birds you know"
+   application -a -f -n2 fly --fast through --speed=10.4ms "they are birds you know"
    #+end_src
 
    #+begin_src cpp
-   hekate<base>
-     << opt<flag>("-a", "--all", "Newton's Inspiration")
-     << opt<flag>("-b", "--beta_mode", "For testing")
-     << opt<flag>("-f", "Force the situation")
-     << opt<numeric>("-n", "--count", "How many times to repeat")
-     << param<string, 0, 1>("Label to use")
-     << cmd<fly> {
-       hekate
-         << opt<flag>("--fast", "Rapid movement")
-         << cmd<through> {
-           << opt<unitary>("--speed", "Speed of movement")
-           << param<string, 1, inf>("Comments");
-         };
-     };    
+   #include <hekate/hekate>
+   using namespace hekate;
+
+   void through(cmd &c) {
+     c << about("Move through something")
+       << opt<type::unitary>("--speed", "Speed of movement")
+       << param<type::string, 1>("comments", "Comments")
+       << [](cmd &c) {
+            auto speed = c.unitary("--speed");  // {10.4, "ms"}
+            bool all = c.flag("--all");         // defined on the root
+          };
+   }
+
+   int main(int argc, char **argv) {
+     cli app("application", [](cmd &c) {
+       c << opt<type::flag>("-a", "--all", "Newton's Inspiration")
+         << opt<type::flag>("-f", "Force the situation")
+         << opt<type::numeric>("-n", "--count", "How many times to repeat")
+         << param<type::string, 0, 1>("label", "Label to use")
+         << cmd("fly", [](cmd &c) {
+              c << opt<type::flag>("--fast", "Rapid movement")
+                << cmd("through", through);
+            });
+     });
+     return app(argc, argv);   // parse errors -> exit 2, -h/--help -> 0
+   }
    #+end_src
+
+   Supported syntax: =--long=value=, =--long value=, =-n2=, =-n 2=,
+   grouped flags =-abf=, counted flags =-vvv=, =--no-flag=,
+   repeatable options, =--= to end options, and =-= as a plain
+   argument. Callbacks run root to leaf along the chosen path and may
+   return an exit code.
+
+   Build and test:
+
+   #+begin_src bash
+   cmake -B build -G Ninja && cmake --build build && ctest --test-dir build
+   #+end_src
+
 ** Personal Notes
    These notes are for me personally, and are not garenteed to be "up to date"
    or have any specifc value for the users of Hekate. They will most likely

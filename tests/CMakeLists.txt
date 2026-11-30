@@ -1,28 +1,19 @@
-set(GOOGLE_TEST_INDIVIDUAL OFF)
+find_package(GTest QUIET)
+if(NOT GTest_FOUND)
+  include(FetchContent)
+  FetchContent_Declare(googletest
+    GIT_REPOSITORY https://github.com/google/googletest.git
+    GIT_TAG v1.15.2
+    GIT_SHALLOW TRUE)
+  set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
+  set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
+  FetchContent_MakeAvailable(googletest)
+endif()
 
-include(AddGMock)
-include(AddGTest)
+include(GoogleTest)
 
-add_gmock()
-
-file(GLOB TESTS ${CMAKE_CURRENT_SOURCE_DIR}/*.cpp)
-
-include_directories(
-  ${CMAKE_CURRENT_SOURCE_DIR}
-  ${CMAKE_SOURCE_DIR}/include/header
-  ${CMAKE_SOURCE_DIR}/include
-  )
-
-foreach(TEST_PATH ${TESTS})
-  get_filename_component(T ${TEST_PATH} NAME_WE)
-  
-  add_executable(${T} ${TEST_PATH} ${HEKATE_headers})
-  #target_link_libraries(${T} PUBLIC HEKATE)
-  target_link_libraries(${T}
-    ${LIBRARY_DEPENDENCIES}
-    gtest gtest_main
-    gmock gmock_main
-    )
-
-  add_gtest(${T} ${TEST_PATH} PUBLIC HEKATE) 
-endforeach()
+add_executable(hekate_tests test_hekate.cpp)
+target_link_libraries(hekate_tests PRIVATE hekate::hekate GTest::gtest_main)
+target_compile_options(hekate_tests PRIVATE
+  $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wpedantic>)
+gtest_discover_tests(hekate_tests)
