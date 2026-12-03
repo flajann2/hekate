@@ -3,8 +3,8 @@
 // Macros are not namespaced; the constexpr values below are.
 #define HEKATE_VERSION_MAJOR 0
 #define HEKATE_VERSION_MINOR 1
-#define HEKATE_VERSION_PATCH 0
-#define HEKATE_VERSION "0.1.0"
+#define HEKATE_VERSION_PATCH 1
+#define HEKATE_VERSION "0.1.1"
 
 namespace hekate {
   inline constexpr int version_major = HEKATE_VERSION_MAJOR;

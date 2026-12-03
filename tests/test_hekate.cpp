@@ -316,3 +316,99 @@ TEST(Main, ArgcArgv) {
   cli empty;
   EXPECT_EQ(empty(0, nullptr), 0); // argc == 0 must not touch argv[0]
 }
+
+namespace {
+  cli make_defaults_app() {
+    return cli("app", [](cmd &c) {
+      c << opt<type::numeric>("-n", "--count", "Count").defaults_to(3)
+        << opt<type::string>("-o", "--output", "Output").defaults_to("out.txt")
+        << opt<type::unitary>("--delay", "Delay").defaults_to("10ms")
+        << opt<type::string>("-I", "Include").defaults_to("/usr/include")
+        << opt<type::flag>("--color", "Colour").defaults_to(true)
+        << opt<type::flag>("--quiet", "Quiet")
+        << opt<type::numeric>("--plain", "No default")
+        << cmd("sub", [](cmd &c) {
+             c << opt<type::numeric>("--rate", "Rate").defaults_to(0.5);
+           })
+        << [](cmd &) {}; // sub-command optional
+    });
+  }
+} // namespace
+
+TEST(Defaults, UsedWhenOptionNotGiven) {
+  auto app = make_defaults_app();
+  ASSERT_EQ(run(app, {}, false).rc, 0);
+  EXPECT_EQ(app.number("count"), 3.0);
+  EXPECT_EQ(app.value("-o"), "out.txt");
+  EXPECT_EQ(app.unitary("delay"), (unitary_value{10.0, "ms"}));
+  EXPECT_TRUE(app.flag("color"));
+  EXPECT_FALSE(app.flag("quiet"));
+  EXPECT_EQ(app.number("plain"), std::nullopt);
+  // defaults are not "given"
+  EXPECT_FALSE(app.has("count"));
+  EXPECT_EQ(app.count("count"), 0u);
+  EXPECT_FALSE(app.has("color"));
+}
+
+TEST(Defaults, OverriddenByCommandLine) {
+  auto app = make_defaults_app();
+  ASSERT_EQ(run(app, {"-n", "7", "--output=x.txt", "--delay", "2s",
+                      "--no-color"}, false).rc, 0);
+  EXPECT_EQ(app.number("count"), 7.0);
+  EXPECT_EQ(app.value("output"), "x.txt");
+  EXPECT_EQ(app.unitary("delay"), (unitary_value{2.0, "s"}));
+  EXPECT_FALSE(app.flag("color"));
+  EXPECT_TRUE(app.has("count"));
+}
+
+TEST(Defaults, RepeatableValues) {
+  auto app = make_defaults_app();
+  ASSERT_EQ(run(app, {}, false).rc, 0);
+  ASSERT_EQ(app.values("-I").size(), 1u);
+  EXPECT_EQ(app.values("-I")[0], "/usr/include");
+  ASSERT_EQ(run(app, {"-I", "a", "-I", "b"}, false).rc, 0);
+  ASSERT_EQ(app.values("-I").size(), 2u); // default is replaced, not added
+  EXPECT_EQ(app.values("-I")[0], "a");
+}
+
+TEST(Defaults, ResetBetweenRuns) {
+  auto app = make_defaults_app();
+  ASSERT_EQ(run(app, {"-n", "9"}, false).rc, 0);
+  ASSERT_EQ(run(app, {}, false).rc, 0);
+  EXPECT_EQ(app.number("count"), 3.0);
+}
+
+TEST(Defaults, VisibleFromSubcommands) {
+  auto app = make_defaults_app();
+  ASSERT_EQ(run(app, {"sub"}, false).rc, 0);
+  const cmd *sub = app.selected();
+  ASSERT_NE(sub, nullptr);
+  EXPECT_EQ(sub->number("rate"), 0.5);
+  EXPECT_EQ(sub->number("count"), 3.0); // ancestor's default
+}
+
+TEST(Defaults, ShownInHelp) {
+  auto app = make_defaults_app();
+  auto r = run(app, {"--help"});
+  EXPECT_NE(r.out.find("Count (default: 3)"), std::string::npos);
+  EXPECT_NE(r.out.find("Output (default: out.txt)"), std::string::npos);
+  EXPECT_NE(r.out.find("Delay (default: 10ms)"), std::string::npos);
+  EXPECT_NE(r.out.find("(default: on)"), std::string::npos);
+  EXPECT_EQ(r.out.find("No default (default"), std::string::npos);
+}
+
+TEST(Defaults, CheckedAgainstType) {
+  EXPECT_THROW(opt<type::numeric>("-n", "N").defaults_to("lots"),
+               std::invalid_argument);
+  EXPECT_THROW(opt<type::unitary>("-d", "D").defaults_to("fast"),
+               std::invalid_argument);
+  EXPECT_NO_THROW(opt<type::unitary>("-d", "D").defaults_to(4.5));
+  EXPECT_NO_THROW(
+      opt<type::unitary>("-d", "D").defaults_to(unitary_value{4.5, "ms"}));
+  EXPECT_NO_THROW(opt<type::numeric>("-n", "N").defaults_to("-2.5"));
+  // Compile-time errors (uncomment to check):
+  //   opt<type::string, qual::required>("-o", "O").defaults_to("x");
+  //   opt<type::string>("-o", "O").defaults_to(3);
+  //   opt<type::numeric>("-n", "N").defaults_to(true);
+  //   opt<type::flag>("-f", "F").defaults_to("yes");
+}

@@ -1,4 +1,4 @@
-foreach(EX simple subcommands)
+foreach(EX simple subcommands defaults)
   add_executable(${EX} ${EX}.cpp)
   target_link_libraries(${EX} PRIVATE hekate::hekate)
   target_compile_options(${EX} PRIVATE
