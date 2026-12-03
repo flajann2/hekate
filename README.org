@@ -386,6 +386,46 @@
     Try 'application fly through --help' for more information.
     #+end_example
 
+*** Shell Completion
+    Add =completions()= to the root command:
+
+    #+begin_src cpp
+    cli app("myapp", [](cmd &c) {
+      c << opt<type::flag>("-v", "--verbose", "Verbose")
+        << completions()          // adds "myapp completions <shell>"
+        << cmd("build", ...);
+    });
+    #+end_src
+
+    Users then turn on tab completion for their shell:
+
+    | Shell | Load for this session              | Install permanently                                                    |
+    |-------+------------------------------------+------------------------------------------------------------------------|
+    | fish  | =myapp completions fish \vert source= | =myapp completions fish > ~/.config/fish/completions/myapp.fish=       |
+    | bash  | =source <(myapp completions bash)=   | =myapp completions bash > ~/.local/share/bash-completion/completions/myapp= |
+    | zsh   | =source <(myapp completions zsh)=    | =myapp completions zsh > "${fpath[1]}/_myapp"=                           |
+
+    For zsh, =compinit= must already be loaded, as it is in most setups.
+
+    Completion follows the same rules as parsing: sub-commands at every
+    level, the options of the current command and its ancestors (with
+    descriptions, where the shell shows them), =--no-xxx= when you type
+    =--no-=, and the words =bash=, =fish= and =zsh= after =completions=.
+    String option values and string parameters complete as file names;
+    numbers complete to nothing.
+
+    It works by asking the program itself: the script runs
+    =myapp __complete <words...>=, and Hekate answers from its command
+    tree, so the scripts never need regenerating when the commands
+    change. =app.complete(words)= returns the same answer as a
+    =completion_result=, and =app.completion_script(shell::fish)= returns a
+    script, if you would rather ship the scripts some other way.
+
+    The =completions= sub-command stands alone: running it doesn't run
+    any other callbacks or need the root's required options. Without
+    =completions()=, =__complete= is an ordinary argument. Pass a name,
+    =completions{"complete"}=, to call the sub-command something else.
+
 *** Definition Errors
     Mistakes in the declarations themselves throw when the parser is
     built, not when a user runs the program: a name without a dash, a
@@ -418,7 +458,7 @@
    | Feature                              | Hekate                                                                       | CLI11                               | cxxopts        | argparse (p-ranav) | Boost.Program_options | Lyra       |
    |--------------------------------------+------------------------------------------------------------------------------+-------------------------------------+----------------+--------------------+-----------------------+------------|
    | Standard                             | C++23                                                                        | C++11                               | C++11          | C++17              | C++11 + Boost         | C++11      |
-   | Header-only                          | Yes (~940 lines)                                                             | Yes (single header, ~10k lines)     | Yes            | Yes                | No                    | Yes        |
+   | Header-only                          | Yes (~1240 lines)                                                            | Yes (single header, ~10k lines)     | Yes            | Yes                | No                    | Yes        |
    | Nested sub-commands                  | Any depth, first-class                                                       | Any depth                           | No             | Yes (subparsers)   | Manual                | Basic      |
    | Ancestor options inside sub-commands | Yes, by default                                                              | Only with =fallthrough()=             | n/a            | No                 | n/a                   | No         |
    | Callbacks / exit codes               | Chain from root down; first non-zero wins                                    | Per-subcommand callbacks            | No             | No                 | No                    | No         |
