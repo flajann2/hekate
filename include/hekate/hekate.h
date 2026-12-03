@@ -179,6 +179,8 @@ namespace hekate {
       qual q = qual::optional;
       std::vector<std::string> names; // "-a", "--all"
       std::string description;
+      std::optional<std::string> fallback; // default value, if any
+      bool flag_default = false;           // flags: on unless --no-xxx
 
       bool takes_value() const { return kind != type::flag; }
 
@@ -244,6 +246,53 @@ namespace hekate {
 
     static constexpr type get_type() { return T; }
     static constexpr qual get_qual() { return Q; }
+
+    /// Default value, used when the option is not given:
+    ///   opt<type::numeric>("-n", "--count", "Count").defaults_to(3)
+    ///   opt<type::string>("-o", "Output").defaults_to("out.txt")
+    ///   opt<type::unitary>("--delay", "Delay").defaults_to("10ms")
+    ///   opt<type::flag>("--color", "Colour output").defaults_to(true)
+    /// The value is checked against the option's type when declared.
+    opt &defaults_to(std::string_view v) {
+      static_assert(T != type::flag,
+                    "a flag defaults to true or false, not a string");
+      static_assert(Q != qual::required,
+                    "a required option cannot have a default");
+      if (auto ok = detail::check(T, v); !ok)
+        throw std::invalid_argument(
+            std::format("hekate: bad default for option '{}': {}",
+                        spec.display_name(), ok.error()));
+      spec.fallback = std::string(v);
+      return *this;
+    }
+
+    opt &defaults_to(const char *v) {
+      return defaults_to(std::string_view(v));
+    }
+
+    template <typename N>
+      requires(std::is_arithmetic_v<N> && !std::is_same_v<N, bool>)
+    opt &defaults_to(N v) {
+      static_assert(T == type::numeric || T == type::unitary,
+                    "only numeric and unitary options take a number default");
+      return defaults_to(
+          std::string_view(std::format("{}", v)));
+    }
+
+    opt &defaults_to(const unitary_value &v) {
+      static_assert(T == type::unitary,
+                    "only unitary options take a unitary_value default");
+      return defaults_to(
+          std::string_view(std::format("{}{}", v.value, v.unit)));
+    }
+
+    opt &defaults_to(bool on) {
+      static_assert(T == type::flag, "only flags take a bool default");
+      static_assert(Q != qual::required,
+                    "a required option cannot have a default");
+      spec.flag_default = on;
+      return *this;
+    }
 
   private:
     void add(std::string_view s) {
@@ -385,31 +434,39 @@ namespace hekate {
                       : m_name;
     }
 
-    /// Was the option given at all (including --no-xxx)?
+    /// Was the option given at all on the command line (including
+    /// --no-xxx)? Defaults do not count.
     bool has(std::string_view option) const {
       return result(option).count > 0;
     }
 
-    /// Flag state: given and not negated by --no-xxx.
+    /// Flag state: given and not negated by --no-xxx. When not given,
+    /// the flag's default (false unless declared otherwise).
     bool flag(std::string_view option) const {
       const auto &r = result(option);
-      return r.count > 0 && !r.negated;
+      if (r.count == 0) return spec(option).flag_default;
+      return !r.negated;
     }
 
-    /// How many times the option was given (-vvv -> 3).
+    /// How many times the option was given (-vvv -> 3). Defaults do not
+    /// count.
     std::size_t count(std::string_view option) const {
       return result(option).count;
     }
 
-    /// Every value given for a repeatable option, in order.
+    /// Every value given for a repeatable option, in order; the default
+    /// alone if none was given.
     std::span<const std::string> values(std::string_view option) const {
-      return result(option).values;
+      const auto &v = result(option).values;
+      const auto &s = spec(option);
+      if (v.empty() && s.fallback) return std::span(&*s.fallback, 1);
+      return v;
     }
 
-    /// Last value given, if any.
+    /// Last value given, else the default, if any.
     std::optional<std::string> value(std::string_view option) const {
       const auto &v = result(option).values;
-      if (v.empty()) return std::nullopt;
+      if (v.empty()) return spec(option).fallback;
       return v.back();
     }
 
@@ -494,6 +551,8 @@ namespace hekate {
           r += std::format(" (negate with --no-{})",
                            detail::strip_dashes(o.display_name()));
         if (o.q == qual::required) r += " [required]";
+        if (o.fallback) r += std::format(" (default: {})", *o.fallback);
+        if (o.flag_default) r += " (default: on)";
         rows.emplace_back(std::move(l), std::move(r));
       }
       if (!help_shadowed()) rows.emplace_back("-h, --help", "Show this help");
@@ -661,6 +720,11 @@ namespace hekate {
         throw std::invalid_argument(std::format(
             "hekate: no option '{}' visible from '{}'", n, path()));
       return owner->m_results[k];
+    }
+
+    const detail::option_spec &spec(std::string_view n) const {
+      auto [owner, k] = lookup(n); // result() has already checked it exists
+      return owner->m_opts[k];
     }
 
     bool help_shadowed() const {

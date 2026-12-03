@@ -1,5 +1,15 @@
 cmake_minimum_required(VERSION 3.25)
 
+# Refuse in-source builds: they would overwrite the hand-written Makefile
+# in the source tree (and litter it with build files). Build with
+# `make` (uses build/<type>/) or `cmake -B build`.
+if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_CURRENT_BINARY_DIR)
+  message(FATAL_ERROR
+    "In-source builds are not allowed; they would overwrite the project "
+    "Makefile. Use 'make' or 'cmake -B build', then remove the "
+    "CMakeCache.txt and CMakeFiles/ that this attempt created.")
+endif()
+
 project(hekate VERSION 0.1.1 LANGUAGES CXX
   DESCRIPTION "Header-only C++23 command-line parser with nested sub-commands")
 

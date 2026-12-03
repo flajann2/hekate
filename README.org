@@ -107,6 +107,36 @@
     Tests and examples are only on by default when Hekate is the
     top-level project, so they don't build inside yours.
 
+    In-source builds (=cmake .=) are refused, since they would
+    overwrite the project's =Makefile=.
+
+*** Using the Makefile
+    The =Makefile= wraps the common CMake, release and packaging steps.
+    Run =make help= for the full list.
+
+    #+begin_src bash
+    make test                    # Debug build in build/debug, run tests
+    make release-build           # same, in Release
+    make sanitize                # ASan + UBSan
+    make run-examples
+    make install PREFIX=~/.local
+    make package                 # dist/hekate-VERSION.tar.gz and -src.tar.gz
+    make conan                   # Conan package in the local cache
+    #+end_src
+
+    The version number lives only in =CMakeLists.txt=
+    (=project(hekate VERSION x.y.z)=). The other files that carry it,
+    =include/hekate/version.h= and =conanfile.py=, are updated from
+    there:
+
+    #+begin_src bash
+    make version                 # show the version in each file
+    make sync-version            # copy it from CMakeLists.txt
+    make bump-patch              # or bump-minor / bump-major, then sync
+    make release                 # test, then tag vVERSION (clean tree)
+    make publish                 # push branch and tag to every git remote
+    #+end_src
+
 ** Example
    For the command line:
 
@@ -215,6 +245,54 @@
      opt<type::string, qual::required>("-o", "--output", "Output file")
      #+end_src
 
+**** Defaults
+     =defaults_to= gives an option a value to use when it isn't on the
+     command line:
+
+     #+begin_src cpp
+     opt<type::numeric>("-j", "--jobs", "Parallel jobs").defaults_to(4)
+     opt<type::string>("-o", "--output", "Output file").defaults_to("out.png")
+     opt<type::unitary>("--timeout", "Give up after").defaults_to("30s")
+     opt<type::unitary>("--margin", "Page margin").defaults_to(unitary_value{2.5, "cm"})
+     opt<type::flag>("--color", "Coloured output").defaults_to(true)
+     #+end_src
+
+     | Option type   | =defaults_to= takes                                  |
+     |---------------+----------------------------------------------------|
+     | =type::numeric= | a number, or a string holding one                  |
+     | =type::unitary= | a string such as ="250ms"=, a number, or a =unitary_value= |
+     | =type::string=, =type::base= | a string                              |
+     | =type::flag=    | =true= or =false=; =--no-xxx= turns a =true= flag off  |
+
+     With a default, =value()=, =number()= and =unitary()= always return a
+     value, so you can dereference them without checking:
+
+     #+begin_src cpp
+     int jobs = static_cast<int>(*c.number("jobs"));   // 4 unless -j was given
+     #+end_src
+
+     For a repeatable option, =values()= returns just the default until
+     the user gives a value; the values given then replace it rather
+     than add to it.
+
+     =has()= and =count()= report only what was typed, so you can still
+     tell an explicit value from a default (=c.has("jobs")= is =false=
+     when =4= came from the default).
+
+     Defaults appear in =--help=:
+
+     #+begin_example
+     -j, --jobs <number>  Parallel jobs (default: 4)
+     --color              Coloured output (negate with --no-color) (default: on)
+     #+end_example
+
+     A default is checked against the option's type when the parser is
+     built, so =defaults_to("lots")= on a numeric option throws
+     =std::invalid_argument=. Giving a =qual::required= option a default,
+     or a default of the wrong kind (a string for a flag, a number for a
+     string option), is a compile-time error. See
+     =examples/defaults.cpp= for a complete program.
+
 *** Parameters
     Positional parameters are declared in order:
 
@@ -255,11 +333,11 @@
 
     | Call             | Returns                                        |
     |------------------+------------------------------------------------|
-    | =flag("all")=      | =bool=: given and not negated                    |
+    | =flag("all")=      | =bool=: given and not negated, else the default  |
     | =has("all")=       | =bool=: given at all, including =--no-all=         |
     | =count("-v")=      | how many times given                           |
-    | =value("-o")=      | =std::optional<std::string>=, last value         |
-    | =values("-I")=     | all values, in order                           |
+    | =value("-o")=      | =std::optional<std::string>=, last value or default |
+    | =values("-I")=     | all values, in order, or the default alone     |
     | =number("count")=  | =std::optional<double>=                          |
     | =unitary("speed")= | =std::optional<unitary_value>= ={value, unit}=     |
     | =params(i)=        | arguments assigned to the i-th =param=           |
@@ -313,7 +391,9 @@
     built, not when a user runs the program: a name without a dash, a
     malformed name like =-ab=, two descriptions, a command name starting
     with =-=, or an option or sub-command defined twice in the same
-    command. =param= bounds are checked at compile time.
+    command, or a default that doesn't match the option's type.
+    =param= bounds, and defaults on required options or of the wrong
+    kind, are checked at compile time.
 
 ** Grammar
    #+begin_src bnf
@@ -338,11 +418,12 @@
    | Feature                              | Hekate                                                                       | CLI11                               | cxxopts        | argparse (p-ranav) | Boost.Program_options | Lyra       |
    |--------------------------------------+------------------------------------------------------------------------------+-------------------------------------+----------------+--------------------+-----------------------+------------|
    | Standard                             | C++23                                                                        | C++11                               | C++11          | C++17              | C++11 + Boost         | C++11      |
-   | Header-only                          | Yes (~870 lines)                                                             | Yes (single header, ~10k lines)     | Yes            | Yes                | No                    | Yes        |
+   | Header-only                          | Yes (~940 lines)                                                             | Yes (single header, ~10k lines)     | Yes            | Yes                | No                    | Yes        |
    | Nested sub-commands                  | Any depth, first-class                                                       | Any depth                           | No             | Yes (subparsers)   | Manual                | Basic      |
    | Ancestor options inside sub-commands | Yes, by default                                                              | Only with =fallthrough()=             | n/a            | No                 | n/a                   | No         |
    | Callbacks / exit codes               | Chain from root down; first non-zero wins                                    | Per-subcommand callbacks            | No             | No                 | No                    | No         |
    | Binds to your variables              | No (string lookups)                                                          | Yes                                 | Via =as<T>()=    | =get<T>()=           | Yes                   | Yes        |
+   | Default values                       | Yes: =defaults_to()=, type-checked, shown in help                              | Yes                                 | Yes            | Yes                | Yes                   | Yes        |
    | Validators / choices / ranges        | Parse-time number checks only                                                | Rich                                | Minimal        | =choices=, actions   | Custom notifiers      | Some       |
    | Config files / env vars              | Roadmap                                                                      | Both                                | No             | No                 | Both                  | No         |
    | Unique extras                        | =unitary= values (=10.4ms=), reusable build functions, compile-time =param= bounds | Option groups, exclusions, TOML/INI | Small and fast | Python-like API    | Mature, ubiquitous    | Composable |
