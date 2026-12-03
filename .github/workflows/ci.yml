@@ -112,11 +112,14 @@ jobs:
           cmake --install build --prefix "$RUNNER_TEMP/prefix"
       - name: Build a consumer project against the installed package
         run: |
+          # ask for the version being built, so the check follows each bump
+          version=$(sed -n 's/^project(hekate VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          echo "Looking for hekate $version"
           mkdir consumer
-          cat > consumer/CMakeLists.txt <<'EOF'
+          cat > consumer/CMakeLists.txt <<EOF
           cmake_minimum_required(VERSION 3.25)
           project(consumer LANGUAGES CXX)
-          find_package(hekate 0.1 REQUIRED)
+          find_package(hekate ${version} REQUIRED)
           add_executable(consumer main.cpp)
           target_link_libraries(consumer PRIVATE hekate::hekate)
           EOF
