@@ -5,7 +5,7 @@ import os
 
 class HekateConan(ConanFile):
     name = "hekate"
-    version = "0.1.1"
+    version = "0.2.0"
     license = "MIT"
     author = "Fred Mitchell fred.mitchell@gmx.de"
     url = "https://github.com/flajann2/hekate.git"
