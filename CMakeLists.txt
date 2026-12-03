@@ -10,7 +10,7 @@ if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_CURRENT_BINARY_DIR)
     "CMakeCache.txt and CMakeFiles/ that this attempt created.")
 endif()
 
-project(hekate VERSION 0.2.0 LANGUAGES CXX
+project(hekate VERSION 0.3.0 LANGUAGES CXX
   DESCRIPTION "Header-only C++23 command-line parser with nested sub-commands")
 
 option(HEKATE_ENABLE_TESTS    "Build the tests"    ${PROJECT_IS_TOP_LEVEL})
