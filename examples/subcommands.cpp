@@ -35,6 +35,9 @@ int main(int argc, char **argv) {
              .defaults_to(1)
       << param<type::string, 0, 1>("label", "Label to use")
 
+      // "subcommands completions fish | source" enables tab completion
+      << completions()
+
       << cmd("walk",
              [](cmd &c) {
                c << about("Walk somewhere")

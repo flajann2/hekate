@@ -412,3 +412,126 @@ TEST(Defaults, CheckedAgainstType) {
   //   opt<type::numeric>("-n", "N").defaults_to(true);
   //   opt<type::flag>("-f", "F").defaults_to("yes");
 }
+
+namespace {
+  std::vector<std::string> words_of(const completion_result &r) {
+    std::vector<std::string> w;
+    for (const auto &[word, desc] : r.items) w.push_back(word);
+    return w;
+  }
+
+  using sv = std::vector<std::string>;
+} // namespace
+
+TEST(Completion, SubcommandsAtEachLevel) {
+  auto app = make_app();
+  EXPECT_EQ(words_of(app.complete(sv{""})), (sv{"fly", "walk"}));
+  EXPECT_EQ(words_of(app.complete(sv{"f"})), (sv{"fly"}));
+  EXPECT_EQ(words_of(app.complete(sv{"fly", ""})), (sv{"through"}));
+  EXPECT_EQ(words_of(app.complete(sv{"walk", "th"})), (sv{"through"}));
+}
+
+TEST(Completion, OptionsIncludeAncestorsAndHelp) {
+  auto app = make_app();
+  auto w = words_of(app.complete(sv{"fly", "through", "--"}));
+  EXPECT_EQ(w, (sv{"--speed", "--fast", "--all", "--verbose", "--count",
+                   "--help"}));
+  auto r = app.complete(sv{"fly", "--f"});
+  ASSERT_EQ(r.items.size(), 1u);
+  EXPECT_EQ(r.items[0].first, "--fast");
+  EXPECT_EQ(r.items[0].second, "Fast");
+}
+
+TEST(Completion, NegatedFlagsOnlyWhenAskedFor) {
+  auto app = make_app();
+  EXPECT_EQ(words_of(app.complete(sv{"--no-"})),
+            (sv{"--no-all", "--no-verbose"}));
+  for (const auto &w : words_of(app.complete(sv{"--"})))
+    EXPECT_FALSE(w.starts_with("--no-"));
+}
+
+TEST(Completion, OptionValues) {
+  cli app("app", [](cmd &c) {
+    c << opt<type::string>("-o", "--output", "Out")
+      << opt<type::numeric>("-n", "Count") << cmd("sub", [](cmd &) {});
+  });
+  // a string value: file names; a number: nothing
+  EXPECT_TRUE(app.complete(sv{"--output", ""}).files);
+  EXPECT_TRUE(app.complete(sv{"-o", "ma"}).files);
+  auto r = app.complete(sv{"-n", ""});
+  EXPECT_FALSE(r.files);
+  EXPECT_TRUE(r.items.empty());
+  // values already given are skipped, not taken for sub-commands
+  EXPECT_EQ(words_of(app.complete(sv{"-o", "sub", ""})), (sv{"sub"}));
+  EXPECT_EQ(words_of(app.complete(sv{"-osub", "s"})), (sv{"sub"}));
+  EXPECT_EQ(words_of(app.complete(sv{"--output=x", "s"})), (sv{"sub"}));
+}
+
+TEST(Completion, ParametersGetFileNames) {
+  auto app = make_app();
+  // "through" has a string param and no sub-commands
+  auto r = app.complete(sv{"fly", "through", ""});
+  EXPECT_TRUE(r.files);
+  EXPECT_TRUE(r.items.empty());
+  // after "--" only positionals: no sub-commands, no options
+  r = app.complete(sv{"--", "-"});
+  EXPECT_TRUE(r.items.empty());
+  // a full param takes no more
+  cli one("one", [](cmd &c) { c << param<type::string, 1, 1>("f", "F"); });
+  EXPECT_TRUE(one.complete(sv{""}).files);
+  EXPECT_FALSE(one.complete(sv{"a", ""}).files);
+}
+
+namespace {
+  cli make_completing_app(int *ran) {
+    return cli("app", [ran](cmd &c) {
+      c << opt<type::string, qual::required>("-o", "Out") << completions()
+        << cmd("go", [](cmd &) {}) << [ran](cmd &) { ++*ran; };
+    });
+  }
+} // namespace
+
+TEST(Completion, CompletionsSubcommand) {
+  int ran = 0;
+  auto app = make_completing_app(&ran);
+  EXPECT_EQ(words_of(app.complete(sv{"completions", ""})),
+            (sv{"bash", "fish", "zsh"}));
+  // stands alone: no root callback, required -o not needed
+  EXPECT_EQ(run(app, {"completions", "fish"}).rc, 0);
+  EXPECT_EQ(ran, 0);
+  EXPECT_EQ(run(app, {"completions", "nushell"}).rc, 2);
+  // the root still requires -o otherwise
+  EXPECT_EQ(run(app, {"go"}).rc, 2);
+}
+
+TEST(Completion, CompleteRequestNeedsCompletionsEnabled) {
+  int ran = 0;
+  auto app = make_completing_app(&ran);
+  auto r = run(app, {"__complete", "g"});
+  EXPECT_EQ(r.rc, 0);
+  EXPECT_EQ(r.out, ":words\ngo\n");
+  r = run(app, {"__complete", "-"});
+  EXPECT_NE(r.out.find("-o\tOut\n"), std::string::npos);
+  EXPECT_EQ(ran, 0);
+
+  // without completions(), "__complete" is an ordinary argument
+  auto plain = make_app();
+  r = run(plain, {"__complete"}, false);
+  EXPECT_EQ(r.rc, 0);
+  EXPECT_EQ(plain.params(0)[0], "__complete");
+}
+
+TEST(Completion, Scripts) {
+  cli app("my-tool", [](cmd &c) { c << completions(); });
+  auto fish = app.completion_script(shell::fish);
+  EXPECT_NE(fish.find("complete -c my-tool -f -a '(__my_tool_complete)'"),
+            std::string::npos);
+  auto bash = app.completion_script(shell::bash);
+  EXPECT_NE(bash.find("complete -o filenames -F _my_tool_complete my-tool"),
+            std::string::npos);
+  auto zsh = app.completion_script(shell::zsh);
+  EXPECT_TRUE(zsh.starts_with("#compdef my-tool\n"));
+  EXPECT_NE(zsh.find("compdef _my_tool my-tool"), std::string::npos);
+  for (const auto *s : {&fish, &bash, &zsh})
+    EXPECT_NE(s->find("my-tool __complete"), std::string::npos);
+}

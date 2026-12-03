@@ -8,3 +8,4 @@ DartConfiguration.tcl
 compile_commands.json
 Testing/
 /dist/
+/.cache/
