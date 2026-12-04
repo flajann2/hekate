@@ -21,10 +21,14 @@ GENERATOR  ?= $(if $(shell command -v ninja 2>/dev/null),Ninja,Unix Makefiles)
 CMAKE_ARGS ?=
 REMOTES    ?= $(shell git remote 2>/dev/null)
 DIST_DIR   ?= dist
+AUR_DIR    ?= /development/aur
+AUR_REMOTE ?= github
+AUR_PKGREL ?= 1
 
 # --------------------------------------------------------------- versioning
 VERSION_FILE := include/hekate/version.h
 CONAN_FILE   := conanfile.py
+AUR_PKGBUILD := packaging/aur/hekate/PKGBUILD
 
 VERSION := $(shell sed -n 's/^project.hekate VERSION \([0-9]*\.[0-9]*\.[0-9]*\).*/\1/p' CMakeLists.txt)
 MAJOR   := $(word 1,$(subst ., ,$(VERSION)))
@@ -42,7 +46,7 @@ SED_I = sed -i.bak $(1) $(2) && rm -f $(2).bak
 .PHONY: help version sync-version check-version bump-patch bump-minor bump-major \
         configure build test examples run-examples debug release-build sanitize clang \
         format format-check tidy docs install uninstall package conan \
-        tag publish release clean distclean
+        tag publish release aur-check-tag aur aur-git aur-release clean distclean
 
 help: ## Show this help
 	@echo "Hekate $(VERSION)  (BUILD_TYPE=$(BUILD_TYPE), BUILD_DIR=$(BUILD_DIR))"
@@ -59,8 +63,9 @@ version: ## Show the version in CMakeLists.txt and in each file that copies it
 	@echo "CMakeLists.txt  $(VERSION)"
 	@printf "version.h       "; sed -n 's/^#define HEKATE_VERSION "\(.*\)"/\1/p' $(VERSION_FILE)
 	@printf "conanfile.py    "; sed -n 's/^ *version = "\(.*\)"/\1/p' $(CONAN_FILE)
+	@printf "AUR PKGBUILD    "; sed -n 's/^pkgver=//p' $(AUR_PKGBUILD)
 
-sync-version: ## Copy the CMakeLists.txt version into version.h and conanfile.py
+sync-version: ## Copy the CMakeLists.txt version into version.h, conanfile.py and the AUR PKGBUILD
 	@$(call SED_I,\
 	  -e 's/^#define HEKATE_VERSION_MAJOR .*/#define HEKATE_VERSION_MAJOR $(MAJOR)/' \
 	  -e 's/^#define HEKATE_VERSION_MINOR .*/#define HEKATE_VERSION_MINOR $(MINOR)/' \
@@ -68,13 +73,15 @@ sync-version: ## Copy the CMakeLists.txt version into version.h and conanfile.py
 	  -e 's/^#define HEKATE_VERSION ".*"/#define HEKATE_VERSION "$(VERSION)"/',\
 	  $(VERSION_FILE))
 	@$(call SED_I,-e 's/^\( *version = \)".*"/\1"$(VERSION)"/',$(CONAN_FILE))
-	@echo "Version set to $(VERSION) in $(VERSION_FILE) and $(CONAN_FILE)"
+	@$(call SED_I,-e 's/^pkgver=.*/pkgver=$(VERSION)/',$(AUR_PKGBUILD))
+	@echo "Version set to $(VERSION) in $(VERSION_FILE), $(CONAN_FILE) and $(AUR_PKGBUILD)"
 
-check-version: ## Fail if version.h or conanfile.py differ from CMakeLists.txt
+check-version: ## Fail if version.h, conanfile.py or the AUR PKGBUILD differ from CMakeLists.txt
 	@h=$$(sed -n 's/^#define HEKATE_VERSION "\(.*\)"/\1/p' $(VERSION_FILE)); \
 	 c=$$(sed -n 's/^ *version = "\(.*\)"/\1/p' $(CONAN_FILE)); \
-	 if [ "$$h" != "$(VERSION)" ] || [ "$$c" != "$(VERSION)" ]; then \
-	   echo "Version mismatch: CMakeLists.txt=$(VERSION) version.h=$$h conanfile.py=$$c"; \
+	 a=$$(sed -n 's/^pkgver=//p' $(AUR_PKGBUILD)); \
+	 if [ "$$h" != "$(VERSION)" ] || [ "$$c" != "$(VERSION)" ] || [ "$$a" != "$(VERSION)" ]; then \
+	   echo "Version mismatch: CMakeLists.txt=$(VERSION) version.h=$$h conanfile.py=$$c PKGBUILD=$$a"; \
 	   echo "Run 'make sync-version'."; exit 1; \
 	 fi; echo "Versions agree: $(VERSION)"
 
@@ -184,6 +191,51 @@ publish: ## Push the current branch and tag vVERSION to every remote (REMOTES)
 
 release: check-version test tag ## Run the tests, then tag vVERSION
 	@echo "Release $(TAG) is ready. Run 'make publish' to push it."
+
+# -------------------------------------------------------------------- AUR
+#
+# The PKGBUILDs live in packaging/aur/; the AUR's own git repos are cloned
+# into AUR_DIR (one per package) and updated from these copies.
+# Needs makepkg, updpkgsums (pacman-contrib) and namcap.
+#
+# Release order: make release && make publish && make aur-release
+
+# $(call aur_prepare,PKGNAME): clone the AUR repo if missing, copy in the files
+define aur_prepare
+	@test -d $(AUR_DIR)/$(1)/.git || \
+	  git clone ssh://aur@aur.archlinux.org/$(1).git $(AUR_DIR)/$(1)
+	@cd $(AUR_DIR)/$(1) && git pull --ff-only -q 2>/dev/null || true
+	cp packaging/aur/$(1)/PKGBUILD $(AUR_DIR)/$(1)/
+	cp packaging/aur/aur.gitignore $(AUR_DIR)/$(1)/.gitignore
+endef
+
+# $(call aur_commit,PKGNAME,MESSAGE): build-check, lint, commit and push
+define aur_commit
+	cd $(AUR_DIR)/$(1) && rm -f *.pkg.tar.zst && makepkg -Cf --noconfirm
+	cd $(AUR_DIR)/$(1) && namcap PKGBUILD && namcap $(1)-*.pkg.tar.zst
+	cd $(AUR_DIR)/$(1) && makepkg --printsrcinfo > .SRCINFO
+	@cd $(AUR_DIR)/$(1) && git add PKGBUILD .SRCINFO .gitignore && \
+	  if git diff --cached --quiet; then echo "$(1): nothing changed on the AUR"; \
+	  else git commit -q -m "$(2)" && git push -q origin master && \
+	    echo "$(1): pushed to the AUR"; fi
+endef
+
+aur-check-tag: check-version ## Fail unless tag vVERSION is on AUR_REMOTE (GitHub)
+	@git ls-remote --exit-code --tags $(AUR_REMOTE) refs/tags/$(TAG) >/dev/null || \
+	  { echo "Tag $(TAG) is not on '$(AUR_REMOTE)'. Run 'make release publish' first."; exit 1; }
+
+aur: aur-check-tag ## Update, build-check and push the 'hekate' AUR package (AUR_PKGREL=1)
+	$(call aur_prepare,hekate)
+	@$(call SED_I,-e 's/^pkgrel=.*/pkgrel=$(AUR_PKGREL)/',$(AUR_DIR)/hekate/PKGBUILD)
+	cd $(AUR_DIR)/hekate && updpkgsums
+	$(call aur_commit,hekate,Update to $(VERSION)-$(AUR_PKGREL))
+
+aur-git: ## Update, build-check and push the 'hekate-git' AUR package
+	$(call aur_prepare,hekate-git)
+	cd $(AUR_DIR)/hekate-git && makepkg -od --noconfirm
+	$(call aur_commit,hekate-git,Update to $$(sed -n 's/^pkgver=//p' PKGBUILD))
+
+aur-release: aur aur-git ## Push both AUR packages for vVERSION
 
 # ---------------------------------------------------------------- cleanup
 

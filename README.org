@@ -67,6 +67,10 @@
    CI builds and tests each of these on every push.
 
 ** Getting Started
+*** On Arch Linux
+    Install =hekate= (latest release) or =hekate-git= (=master=) from
+    the AUR.
+
 *** With CMake
     As a subproject (for example a git submodule, or =FetchContent=):
 
@@ -129,8 +133,8 @@
 
     The version number lives only in =CMakeLists.txt=
     (=project(hekate VERSION x.y.z)=). The other files that carry it,
-    =include/hekate/version.h= and =conanfile.py=, are updated from
-    there:
+    =include/hekate/version.h=, =conanfile.py= and the AUR =PKGBUILD=,
+    are updated from there:
 
     #+begin_src bash
     make version                 # show the version in each file
@@ -138,7 +142,15 @@
     make bump-patch              # or bump-minor / bump-major, then sync
     make release                 # test, then tag vVERSION (clean tree)
     make publish                 # push branch and tag to every git remote
+    make aur-release             # update and push the hekate and hekate-git AUR packages
     #+end_src
+
+    The AUR targets keep the PKGBUILDs in =packaging/aur/= and the AUR's
+    own git repos in =AUR_DIR= (default =/development/aur=), cloning them
+    on first use. They need =makepkg=, =namcap= and =updpkgsums=
+    (=pacman-contrib=), and =make aur= refuses to run until tag
+    =vVERSION= is on the =github= remote. =make aur AUR_PKGREL=2=
+    re-releases the same version with a packaging fix.
 
 ** Example
    For the command line:
