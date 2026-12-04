@@ -18,8 +18,7 @@ build() {
     -DCMAKE_INSTALL_PREFIX=/usr \
     -DCMAKE_INSTALL_LIBDIR=lib \
     -DHEKATE_ENABLE_EXAMPLES=OFF \
-    -DHEKATE_ENABLE_TESTS=ON \
-    -Wno-dev
+    -DHEKATE_ENABLE_TESTS=ON
   cmake --build build
 }
 
